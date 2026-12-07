@@ -1,7 +1,7 @@
 //! Generated bindings for the Norupo wire protocol (`norupo.v1`).
 //!
 //! Everything in this crate is produced at build time from
-//! `proto/norupo/v1/tunnel.proto` by `tonic-prost-build`. Nothing here should
+//! `crates/norupo-proto/proto/norupo/v1/tunnel.proto` by `tonic-prost-build`. Nothing here should
 //! be hand-written: the `.proto` file is the single source of truth for the
 //! contract between the edge servers and the agents.
 

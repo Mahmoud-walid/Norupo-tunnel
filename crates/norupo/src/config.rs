@@ -28,7 +28,7 @@ pub struct Cli {
     )]
     pub token: String,
 
-    /// Log filter, e.g. `info` or `norupo_client=debug`.
+    /// Log filter, e.g. `info` or `norupo=debug`.
     #[arg(long, env = "NORUPO_LOG", default_value = "info", global = true)]
     pub log: String,
 

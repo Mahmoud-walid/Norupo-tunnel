@@ -270,10 +270,53 @@ jobs:
 
             **From source** (any platform with Rust)
             ```sh
-            cargo install --git https://github.com/${{ github.repository }} norupo-client norupo-server
+            cargo install --git https://github.com/${{ github.repository }} norupo norupo-server
             ```
 
             Verify a download against `SHA256SUMS` before running it.
+
+  # Publishes the four crates to crates.io with Trusted Publishing (OIDC), so
+  # no long-lived registry token is stored in this repository.
+  #
+  # One-time setup: publish 0.x once by hand (`cargo publish --workspace`),
+  # add this workflow as a trusted publisher on each crate's crates.io settings
+  # page, then set the repository variable CRATES_IO_PUBLISH=true. Until the
+  # variable is set the job is skipped, rather than failing every release.
+  crates-io:
+    name: Publish to crates.io
+    runs-on: ubuntu-latest
+    needs: publish
+    if: github.repository == 'Mahmoud-walid/Norupo-tunnel' && vars.CRATES_IO_PUBLISH == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - name: Publish in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          version="$(cargo metadata --no-deps --format-version 1 \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+          # Skip versions that are already up, so re-running a release whose
+          # publish failed halfway through finishes the job instead of failing
+          # on the first crate that made it.
+          for crate in norupo-proto norupo-core norupo norupo-server; do
+            status="$(curl -s -o /dev/null -w '%{http_code}' \
+              -A 'norupo-release (github actions)' \
+              "https://crates.io/api/v1/crates/$crate/$version")"
+            if [ "$status" = "200" ]; then
+              echo "$crate $version is already on crates.io; skipping"
+              continue
+            fi
+            cargo publish --locked -p "$crate"
+          done
 
   # `secrets` is not available in a job-level `if`, so the presence of the AUR
   # key has to be surfaced as a job output. Without this, every tagged release

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/norupo-proto", "crates/norupo-core", "crates/norupo-server", "crates/norupo-client"]
+members = ["crates/norupo-proto", "crates/norupo-core", "crates/norupo-server", "crates/norupo"]
 
 [workspace.package]
 version = "0.1.1"
@@ -8,6 +8,8 @@ edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
 repository = "https://github.com/Mahmoud-walid/Norupo-tunnel"
+homepage = "https://github.com/Mahmoud-walid/Norupo-tunnel"
+authors = ["Mahmoud Walid"]
 
 [workspace.dependencies]
 norupo-proto = { path = "crates/norupo-proto", version = "0.1.1" }

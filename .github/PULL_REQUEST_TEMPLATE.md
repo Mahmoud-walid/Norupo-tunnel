@@ -24,4 +24,4 @@ cargo fmt --all --check
 - [ ] Host canonicalisation, claim/release semantics or flow control touched → unit test added
 - [ ] Request path touched → case added to `tests/end_to_end.rs`
 - [ ] Routing or ownership touched → case added to `tests/cross_node.rs`
-- [ ] `proto/norupo/v1/tunnel.proto` touched → field numbers unchanged, and `PROTOCOL_VERSION` bumped if the change breaks deployed agents
+- [ ] `crates/norupo-proto/proto/norupo/v1/tunnel.proto` touched → field numbers unchanged, and `PROTOCOL_VERSION` bumped if the change breaks deployed agents

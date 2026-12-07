@@ -47,5 +47,5 @@ body:
     attributes:
       label: Protocol impact
       options:
-        - label: This would need a change to `proto/norupo/v1/tunnel.proto`
+        - label: This would need a change to `crates/norupo-proto/proto/norupo/v1/tunnel.proto`
         - label: This would break agents already deployed

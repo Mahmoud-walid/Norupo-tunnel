@@ -67,7 +67,7 @@ free — HTTP/2 already guarantees in-order delivery within a stream.
 The cost of this choice is that we have to implement flow control ourselves,
 because HTTP/2's per-stream windows now apply to the aggregate rather than to
 each logical request. That is `WindowUpdate` in
-[`tunnel.proto`](../proto/norupo/v1/tunnel.proto).
+[`tunnel.proto`](../crates/norupo-proto/proto/norupo/v1/tunnel.proto).
 
 ## Flow control
 

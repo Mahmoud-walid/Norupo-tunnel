@@ -16,7 +16,7 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ConnBuilder;
-use norupo_client::{AgentEvent, AgentOptions};
+use norupo::{AgentEvent, AgentOptions};
 use norupo_server::{start, RunningServer, ServerConfig};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
@@ -174,7 +174,7 @@ pub async fn start_agent(
 
     let (events_tx, mut events_rx) = mpsc::channel(64);
     let (shutdown, shutdown_rx) = watch::channel(false);
-    tokio::spawn(norupo_client::run(options, events_tx, shutdown_rx));
+    tokio::spawn(norupo::run(options, events_tx, shutdown_rx));
 
     let wait = async {
         while let Some(event) = events_rx.recv().await {

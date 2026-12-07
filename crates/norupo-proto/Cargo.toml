@@ -6,6 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["tunnel", "grpc", "protobuf", "ngrok", "networking"]
+include = ["src/**", "proto/**", "build.rs", "README.md", "LICENSE"]
+categories = ["network-programming", "encoding"]
 
 [dependencies]
 tonic.workspace = true

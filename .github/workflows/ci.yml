@@ -124,10 +124,23 @@ jobs:
       # whose `pacman -Sy` starts rejecting the repository.
       - run: bash scripts/check-signing-key.sh
 
+  # `cargo build` from a git checkout cannot see a crate that would fail to
+  # build from crates.io: a build script reaching outside its crate directory,
+  # a file missing from `include`, a path dependency without a version. This
+  # builds every crate from the exact tarball `cargo publish` would upload.
+  crates-package:
+    name: crates.io packaging
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo package --workspace --locked
+
   ci-ok:
     name: CI passed
     if: always()
-    needs: [fmt, clippy, test, features, msrv, docs, packaging]
+    needs: [fmt, clippy, test, features, msrv, docs, packaging, crates-package]
     runs-on: ubuntu-latest
     steps:
       - name: Verify every gate succeeded
@@ -138,9 +151,13 @@ jobs:
           echo "features: ${{ needs.features.result }}"
           echo "msrv:     ${{ needs.msrv.result }}"
           echo "docs:     ${{ needs.docs.result }}"
+          echo "packaging: ${{ needs.packaging.result }}"
+          echo "crates:   ${{ needs.crates-package.result }}"
           [ "${{ needs.fmt.result }}" = "success" ] || exit 1
           [ "${{ needs.clippy.result }}" = "success" ] || exit 1
           [ "${{ needs.test.result }}" = "success" ] || exit 1
           [ "${{ needs.features.result }}" = "success" ] || exit 1
           [ "${{ needs.msrv.result }}" = "success" ] || exit 1
           [ "${{ needs.docs.result }}" = "success" ] || exit 1
+          [ "${{ needs.packaging.result }}" = "success" ] || exit 1
+          [ "${{ needs.crates-package.result }}" = "success" ] || exit 1

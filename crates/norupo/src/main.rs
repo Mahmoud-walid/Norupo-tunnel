@@ -1,8 +1,8 @@
 //! `norupo` — the tunnel agent CLI.
 
 use clap::Parser;
-use norupo_client::agent::{self, AgentEvent, AgentOptions};
-use norupo_client::config::{Cli, Command};
+use norupo::agent::{self, AgentEvent, AgentOptions};
+use norupo::config::{Cli, Command};
 use norupo_proto::tunnel_control_client::TunnelControlClient;
 use norupo_proto::HealthRequest;
 use tokio::sync::{mpsc, watch};

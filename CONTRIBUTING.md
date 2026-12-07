@@ -16,11 +16,11 @@ is mergeable when the **CI passed** check is green.
 
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) first. Briefly:
 
-* `proto/norupo/v1/tunnel.proto` is the single source of truth for the wire
+* `crates/norupo-proto/proto/norupo/v1/tunnel.proto` is the single source of truth for the wire
   contract. Nothing in `crates/norupo-proto` is hand-written.
 * `crates/norupo-core` is transport-agnostic. If it imports `tonic` or `hyper`,
   it is in the wrong crate.
-* `crates/norupo-server` and `crates/norupo-client` are the two sides of the
+* `crates/norupo-server` and `crates/norupo` are the two sides of the
   protocol. Anything they both need belongs in `norupo-core`.
 
 ## Changing the protocol

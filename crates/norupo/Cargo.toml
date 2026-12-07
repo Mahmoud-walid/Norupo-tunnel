@@ -1,0 +1,52 @@
+[package]
+name = "norupo"
+description = "Norupo agent: the `norupo` CLI that exposes a local port through a Norupo edge."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["tunnel", "ngrok", "localhost", "self-hosted", "cli"]
+categories = ["network-programming", "command-line-utilities", "development-tools"]
+default-run = "norupo"
+
+[[bin]]
+name = "norupo"
+path = "src/main.rs"
+
+[lib]
+name = "norupo"
+path = "src/lib.rs"
+
+[dependencies]
+norupo-core = { workspace = true }
+norupo-proto = { workspace = true }
+anyhow.workspace = true
+bytes.workspace = true
+clap.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+# `cargo binstall norupo` downloads the release archive instead of compiling.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/norupo-{ version }-{ target }{ archive-suffix }"
+bin-dir = "norupo-{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+bin-dir = "{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-fmt = "zip"
+bin-dir = "{ bin }{ binary-ext }"

@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["tunnel", "routing", "redis", "ngrok", "self-hosted"]
+categories = ["network-programming"]
 
 [features]
 default = ["redis-registry"]

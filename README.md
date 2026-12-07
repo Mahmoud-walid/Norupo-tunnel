@@ -93,7 +93,7 @@ irm https://raw.githubusercontent.com/Mahmoud-walid/Norupo-tunnel/main/scripts/i
 the build, so there is no system protobuf dependency on any platform:
 
 ```sh
-cargo install --git https://github.com/Mahmoud-walid/Norupo-tunnel norupo-client norupo-server
+cargo install --git https://github.com/Mahmoud-walid/Norupo-tunnel norupo norupo-server
 ```
 
 ## Quick start
@@ -174,11 +174,11 @@ the path from one node to a very large fleet.
 
 | Crate | What it is |
 |-------|------------|
-| [`proto/norupo/v1/tunnel.proto`](proto/norupo/v1/tunnel.proto) | The wire contract. Single source of truth. |
+| [`crates/norupo-proto/proto/norupo/v1/tunnel.proto`](crates/norupo-proto/proto/norupo/v1/tunnel.proto) | The wire contract. Single source of truth. |
 | [`crates/norupo-proto`](crates/norupo-proto) | Generated tonic/prost bindings. |
 | [`crates/norupo-core`](crates/norupo-core) | Routing keys, the routing table, auth. Transport-agnostic. |
 | [`crates/norupo-server`](crates/norupo-server) | The edge: gRPC control plane, public ingress, peer hand-off. |
-| [`crates/norupo-client`](crates/norupo-client) | The `norupo` agent CLI (also usable as a library). |
+| [`crates/norupo`](crates/norupo) | The `norupo` agent CLI (also usable as a library). |
 
 ## Development
 

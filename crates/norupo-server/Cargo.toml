@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["tunnel", "ngrok", "reverse-proxy", "self-hosted", "edge"]
+categories = ["network-programming", "web-programming::http-server", "command-line-utilities"]
 default-run = "norupo-server"
 
 [features]
@@ -15,6 +20,19 @@ redis-registry = ["norupo-core/redis-registry"]
 [[bin]]
 name = "norupo-server"
 path = "src/main.rs"
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/norupo-{ version }-{ target }{ archive-suffix }"
+bin-dir = "norupo-{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+bin-dir = "{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-fmt = "zip"
+bin-dir = "{ bin }{ binary-ext }"
 
 [dependencies]
 norupo-core = { workspace = true }
@@ -37,7 +55,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-norupo-client = { path = "../norupo-client" }
+norupo = { path = "../norupo" }
 http-body-util = { workspace = true }
 bytes = { workspace = true }
 hyper = { workspace = true }
