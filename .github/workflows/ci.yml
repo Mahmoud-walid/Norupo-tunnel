@@ -130,6 +130,11 @@ jobs:
   audit:
     name: security advisories
     runs-on: ubuntu-latest
+    # audit-check reports through a check run, which the default read-only
+    # token cannot create ("Resource not accessible by integration").
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v7
       - uses: rustsec/audit-check@v2
