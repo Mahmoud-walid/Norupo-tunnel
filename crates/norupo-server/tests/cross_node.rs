@@ -173,6 +173,33 @@ async fn releasing_a_tunnel_frees_the_name_for_another_node() {
     node_b.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_node_shutting_down_releases_its_names_at_once() {
+    // A rolling restart: node A stops while its agent is connected. The agent
+    // reconnects through the load balancer to node B and must get its name
+    // back straight away, not after the claim's TTL runs out.
+    let registry: SharedRegistry = Arc::new(MemoryRegistry::new());
+    let app = start_local_app().await;
+
+    let node_a = start_node(Arc::clone(&registry), "node_a").await;
+    let node_b = start_node(Arc::clone(&registry), "node_b").await;
+
+    let first = start_agent(&node_a, app.addr, Some("rolling"))
+        .await
+        .expect("first");
+    node_a.shutdown().await;
+
+    let second = start_agent(&node_b, app.addr, Some("rolling"))
+        .await
+        .expect("node A released the name during its shutdown");
+    let response = public_request(&node_b, &second.host, "GET", "/", Bytes::new()).await;
+    assert_eq!(response.status, StatusCode::OK);
+
+    first.stop();
+    second.stop();
+    node_b.shutdown().await;
+}
+
 // ---------------------------------------------------------------------------
 // Raw TCP across nodes
 // ---------------------------------------------------------------------------

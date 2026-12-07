@@ -42,6 +42,10 @@ use tracing::info;
 pub use config::ServerConfig;
 pub use state::AppState;
 
+/// How long [`RunningServer::shutdown`] lets open connections finish. Below
+/// the 10 s that `docker stop` and most orchestrators wait before `SIGKILL`.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// A started edge server.
 pub struct RunningServer {
     /// Address the public HTTP listener actually bound.
@@ -62,12 +66,26 @@ pub struct RunningServer {
 }
 
 impl RunningServer {
-    /// Signals every listener to stop and waits for them.
-    pub async fn shutdown(self) {
+    /// Signals every listener to stop, releases this node's routing-table
+    /// claims so agents can re-register on another node at once, and waits
+    /// for the listeners.
+    pub async fn shutdown(mut self) {
         let _ = self.shutdown.send(true);
-        for task in self.tasks {
-            // A listener that already exited is not an error.
-            let _ = task.await;
+        control::teardown_all(&self.state).await;
+        let drain = async {
+            for task in &mut self.tasks {
+                // A listener that already exited is not an error.
+                let _ = task.await;
+            }
+        };
+        if tokio::time::timeout(SHUTDOWN_GRACE, drain).await.is_err() {
+            tracing::warn!(
+                grace = ?SHUTDOWN_GRACE,
+                "connections still open after the shutdown grace period; closing them"
+            );
+            for task in &self.tasks {
+                task.abort();
+            }
         }
     }
 }

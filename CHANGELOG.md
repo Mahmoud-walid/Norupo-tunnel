@@ -31,11 +31,44 @@ While Norupo is pre-1.0, a breaking change may ship in a minor release.
 - Agent: `https://` edges, `--ca-cert` to trust a private CA, and
   `--tls-server-name` to verify a name other than the one dialled.
 
+- Container images and a self-contained Docker Compose deployment
+  (`deploy/`). The images are static musl binaries on distroless, running as
+  a non-root user, around 5 MB compressed. Three stacks: one edge with its own
+  private CA (the default), a full ACME flow against a local Pebble CA, and a
+  two-edge cluster on Redis behind HAProxy. None of them needs a service
+  outside the Compose file. Release tags publish multi-arch images
+  (linux/amd64, linux/arm64) to GHCR, built from the release binaries.
+- `norupo-server --healthcheck`, so images without a shell can still have a
+  container health check.
+- Every crate is publishable to crates.io; releases publish them with Trusted
+  Publishing once enabled, and `cargo binstall norupo` fetches the prebuilt
+  agent.
+
 - A signed pacman repository, published to the `repo-x86_64` and
   `repo-aarch64` release tags on every tagged release. Adding one block to
   `/etc/pacman.conf` makes `pacman -S norupo-bin` and `pacman -Syu` work with
   no AUR helper at all - which the AUR by itself can never do, since it serves
   PKGBUILDs rather than a package database.
+
+### Changed
+
+- The agent crate is now `norupo` (was `norupo-client`), matching the binary:
+  `cargo install norupo`. The library is `norupo` as well.
+- The edge stops on `SIGTERM` as well as Ctrl-C, which is what `docker stop`
+  and systemd send.
+
+### Fixed
+
+- A node that shuts down now releases its routing-table claims and ends its
+  agents' sessions before it exits. Previously the claims outlived the node
+  by up to three heartbeats, so an agent reconnecting through the load
+  balancer during a rolling restart was refused its own subdomain until they
+  expired. Shutdown is also bounded (8 s) instead of waiting on open streams.
+- With built-in TLS, an HTTPS request over HTTP/2 that landed on a node other
+  than the tunnel's owner failed with 502: it was forwarded to the owner as
+  HTTP/2 over the HTTP/1.1 peer link. It is now translated, `Host` and
+  cookies included.
+- Health probes on plain HTTP are no longer redirected by `--https-redirect`.
 
 ## [0.1.1] - 2026-09-23
 

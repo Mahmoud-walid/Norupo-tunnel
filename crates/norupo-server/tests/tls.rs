@@ -17,7 +17,9 @@ use norupo_core::kv::{MemoryKv, SharedKv};
 use norupo_core::registry::{MemoryRegistry, SharedRegistry};
 use norupo_server::config::TlsMode;
 use norupo_server::{start, start_with_stores, RunningServer, ServerConfig};
-use support::{https_get, public_request, start_agent_with, start_local_app, tls_connect};
+use support::{
+    https2_get, https_get, public_request, start_agent_with, start_local_app, tls_connect,
+};
 
 fn tls_config(mode: TlsMode, dir: &Path) -> ServerConfig {
     ServerConfig {
@@ -308,6 +310,19 @@ async fn any_node_can_serve_https_for_a_tunnel_held_by_another() {
     )
     .await
     .expect("node B serves the tunnel over HTTPS");
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.body, Bytes::from_static(b"hello from local"));
+
+    // Browsers negotiate HTTP/2; the hand-off to node A is HTTP/1.1, so node
+    // B has to translate rather than fail the request with a 502.
+    let response = https2_get(
+        node_b.https_addr.unwrap(),
+        "cluster-tls.localhost",
+        &ca_of(&node_a),
+        "/",
+    )
+    .await
+    .expect("node B serves the tunnel over HTTPS with HTTP/2");
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(response.body, Bytes::from_static(b"hello from local"));
 

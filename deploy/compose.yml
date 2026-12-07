@@ -1,0 +1,59 @@
+# One self-contained Norupo edge: HTTPS, gRPC control plane and raw TCP
+# tunnels, with TLS terminated by norupo-server itself. Needs nothing outside
+# this file — no reverse proxy, no DNS provider API, no external CA.
+#
+#   cp .env.example .env      # set NORUPO_TOKEN (and NORUPO_BASE_DOMAIN)
+#   docker compose up -d
+#
+# The default TLS mode, `self-signed`, runs a private CA inside the edge.
+# Give agents its root certificate:
+#
+#   docker compose cp edge:/var/lib/norupo/tls/ca.pem ./ca.pem
+#   norupo http 3000 --server https://<host>:7000 --token <token> --ca-cert ca.pem
+#
+# For publicly trusted certificates set NORUPO_TLS=acme and NORUPO_ACME_DIRECTORY
+# to any RFC 8555 CA; the edge answers HTTP-01 on port 80 itself.
+# compose.local-acme.yml runs a full ACME flow against a local Pebble CA, and
+# compose.cluster.yml runs several edges sharing one routing table.
+
+name: norupo
+
+services:
+  edge:
+    image: ${NORUPO_IMAGE:-ghcr.io/mahmoud-walid/norupo-server:latest}
+    build:
+      context: ..
+      target: server
+    restart: unless-stopped
+    environment:
+      NORUPO_BASE_DOMAIN: ${NORUPO_BASE_DOMAIN:-localhost}
+      NORUPO_TLS: ${NORUPO_TLS:-self-signed}
+      NORUPO_HTTPS_REDIRECT: ${NORUPO_HTTPS_REDIRECT:-false}
+      NORUPO_TOKENS_FILE: /run/norupo/tokens.json
+      NORUPO_TCP_PORTS: ${NORUPO_TCP_PORT_FIRST:-20000}-${NORUPO_TCP_PORT_LAST:-20019}
+      NORUPO_LOG: ${NORUPO_LOG:-info}
+      # Passed through only when set in .env or the shell.
+      NORUPO_TLS_NAMES:
+      NORUPO_TCP_PUBLIC_HOST:
+      NORUPO_ACME_DIRECTORY:
+      NORUPO_ACME_EMAIL:
+    configs:
+      - source: tokens
+        target: /run/norupo/tokens.json
+    ports:
+      - "${NORUPO_HTTP_PORT:-80}:8080"
+      - "${NORUPO_HTTPS_PORT:-443}:8443"
+      - "${NORUPO_CONTROL_PORT:-7000}:7000"
+      - "${NORUPO_TCP_PORT_FIRST:-20000}-${NORUPO_TCP_PORT_LAST:-20019}:${NORUPO_TCP_PORT_FIRST:-20000}-${NORUPO_TCP_PORT_LAST:-20019}"
+    volumes:
+      - edge-state:/var/lib/norupo
+
+configs:
+  # One token with no extra privileges. For several users, mount your own
+  # tokens.json instead (format: docs/ARCHITECTURE.md, "Authentication").
+  tokens:
+    content: |
+      {"${NORUPO_TOKEN:?set NORUPO_TOKEN in deploy/.env}": {"account_id": "default", "display_name": "default"}}
+
+volumes:
+  edge-state:

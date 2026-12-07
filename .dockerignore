@@ -1,0 +1,8 @@
+# Keep the build context small and reproducible: the image is built from the
+# sources alone, never from a local target/ or editor state.
+target/
+.git/
+.github/
+**/*.rs.bk
+deploy/**/.env
+deploy/**/data/

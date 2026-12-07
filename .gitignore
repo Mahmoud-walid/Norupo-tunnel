@@ -14,3 +14,9 @@
 /dist/
 
 .DS_Store
+
+# Docker Compose deployment state
+deploy/.env
+deploy/ca.pem
+deploy/*.pem
+!deploy/pebble/*.pem

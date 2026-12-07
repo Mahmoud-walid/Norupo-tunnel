@@ -141,6 +141,18 @@ impl Session {
         self.outbound.send(Ok(frame)).await.is_ok()
     }
 
+    /// Ends the agent's gRPC stream with `status`, telling it to reconnect.
+    ///
+    /// Waits briefly for queue space; an agent too slow to take one more
+    /// frame is about to be cut off by the shutdown deadline anyway.
+    pub async fn terminate(&self, status: Status) {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            self.outbound.send(Err(status)),
+        )
+        .await;
+    }
+
     /// Non-blocking send, for paths that must not await (e.g. `Drop`).
     pub fn try_send(&self, frame: ServerFrame) -> bool {
         self.outbound.try_send(Ok(frame)).is_ok()
@@ -455,6 +467,15 @@ impl SessionManager {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.sessions.is_empty()
+    }
+
+    /// Every local session, for shutdown.
+    #[must_use]
+    pub fn all(&self) -> Vec<Arc<Session>> {
+        self.sessions
+            .iter()
+            .map(|s| Arc::clone(s.value()))
+            .collect()
     }
 
     /// Total tunnels across every local session, for `/healthz`.

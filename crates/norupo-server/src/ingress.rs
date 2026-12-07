@@ -160,7 +160,14 @@ pub async fn handle(
         }
     }
 
-    if role == Role::Public && !secure && state.config.https_redirect && state.tls.is_some() {
+    // Health probes stay on plain HTTP: a load balancer checking port 80
+    // should not have to follow a redirect to learn the edge is alive.
+    if role == Role::Public
+        && !secure
+        && state.config.https_redirect
+        && state.tls.is_some()
+        && !req.uri().path().starts_with("/__norupo/")
+    {
         if let Some(response) = https_redirect(&req) {
             return response;
         }

@@ -159,6 +159,89 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
 
+  # Multi-arch images (linux/amd64, linux/arm64) on GHCR, built from the same
+  # static musl binaries attached to the release, so an image and a download
+  # of the same version are byte-identical programs. Dockerfile.release only
+  # copies files, so the arm64 image needs no emulation.
+  container-images:
+    name: Publish container images (GHCR)
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: norupo-*-unknown-linux-musl
+          path: artifacts
+          merge-multiple: true
+
+      - name: Lay out the binaries per architecture
+        id: layout
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/state unpacked
+          for pair in "amd64 x86_64" "arm64 aarch64"; do
+            set -- $pair
+            tar -xzf artifacts/norupo-*-"$2"-unknown-linux-musl.tar.gz -C unpacked
+            mkdir -p "dist/$1"
+            cp unpacked/norupo-*-"$2"-unknown-linux-musl/norupo \
+               unpacked/norupo-*-"$2"-unknown-linux-musl/norupo-server "dist/$1/"
+          done
+          ls -lR dist
+          # Image names must be lowercase; the repository owner may not be.
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          # A pre-release (v1.2.0-rc.1) must not move `latest`.
+          case "$TAG" in *-*) echo "latest=false" ;; *) echo "latest=true" ;; esac >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push norupo-server
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.release
+          target: server
+          platforms: linux/amd64,linux/arm64
+          push: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Norupo tunnel edge server
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.version=${{ steps.layout.outputs.version }}
+          tags: |
+            ghcr.io/${{ steps.layout.outputs.owner }}/norupo-server:${{ steps.layout.outputs.version }}
+            ${{ steps.layout.outputs.latest == 'true' && format('ghcr.io/{0}/norupo-server:latest', steps.layout.outputs.owner) || '' }}
+
+      - name: Push norupo (agent)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.release
+          target: agent
+          platforms: linux/amd64,linux/arm64
+          push: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Norupo tunnel agent
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.version=${{ steps.layout.outputs.version }}
+          tags: |
+            ghcr.io/${{ steps.layout.outputs.owner }}/norupo:${{ steps.layout.outputs.version }}
+            ${{ steps.layout.outputs.latest == 'true' && format('ghcr.io/{0}/norupo:latest', steps.layout.outputs.owner) || '' }}
+
   archlinux-package:
     name: Arch Linux package (.pkg.tar.zst)
     runs-on: ubuntu-latest
@@ -267,6 +350,12 @@ jobs:
             ```powershell
             irm https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install.ps1 | iex
             ```
+
+            **Docker** (multi-arch: linux/amd64, linux/arm64)
+            ```sh
+            docker pull ghcr.io/mahmoud-walid/norupo-server:latest
+            ```
+            A self-contained edge with built-in TLS: see [`deploy/`](https://github.com/${{ github.repository }}/tree/main/deploy).
 
             **From source** (any platform with Rust)
             ```sh

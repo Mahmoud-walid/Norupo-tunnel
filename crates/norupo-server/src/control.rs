@@ -244,6 +244,23 @@ async fn notify_tunnel_lost(session: &Session, tunnel: &Tunnel) {
         .await;
 }
 
+/// Ends every session on this node, releasing its routing-table claims.
+///
+/// Called on shutdown. Without it the process exits before each session's own
+/// teardown runs, so its claims outlive it by up to `route_ttl` and an agent
+/// reconnecting to another node is refused its own name meanwhile.
+pub(crate) async fn teardown_all(state: &Shared) {
+    for session in state.sessions.all() {
+        teardown(state, &session).await;
+        // End the RPC as well: the gRPC server's graceful shutdown waits for
+        // open streams, and the agent should move to another node now rather
+        // than notice a dead connection later.
+        session
+            .terminate(Status::unavailable("edge node is shutting down"))
+            .await;
+    }
+}
+
 /// Releases claims and drops streams once a session ends.
 async fn teardown(state: &Shared, session: &Arc<Session>) {
     for tunnel in session.tunnels() {

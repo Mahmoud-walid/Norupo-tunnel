@@ -1,0 +1,58 @@
+# A complete ACME flow with no Internet: Pebble (Let's Encrypt's RFC 8555 test
+# CA) issues certificates to the edge over HTTP-01, and pebble-challtestsrv
+# resolves every tunnel hostname to the edge so Pebble can validate it.
+#
+#   docker compose -f compose.yml -f compose.local-acme.yml up -d
+#
+# Production uses the same code path: drop this file and point
+# NORUPO_ACME_DIRECTORY at any public or private ACME CA.
+#
+# Pebble's certificates chain to a random root that changes on every Pebble
+# start; fetch it with
+#   curl -k https://localhost:15000/roots/0 > pebble-root.pem
+# (port 15000 is published below) to verify served certificates.
+
+services:
+  edge:
+    environment:
+      NORUPO_BASE_DOMAIN: ${NORUPO_BASE_DOMAIN:-norupo.test}
+      NORUPO_TLS: acme
+      NORUPO_ACME_DIRECTORY: https://pebble:14000/dir
+      NORUPO_ACME_CA_ROOT: /etc/norupo/pebble.minica.pem
+    volumes:
+      - ./pebble/pebble.minica.pem:/etc/norupo/pebble.minica.pem:ro
+    networks:
+      default:
+        ipv4_address: 10.77.0.10
+    depends_on:
+      - pebble
+
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:latest
+    command: ["-config", "/etc/pebble/pebble-config.json", "-dnsserver", "10.77.0.11:8053"]
+    environment:
+      # Validate at once instead of sleeping a random few seconds.
+      PEBBLE_VA_NOSLEEP: "1"
+    volumes:
+      - ./pebble/pebble-config.json:/etc/pebble/pebble-config.json:ro
+    ports:
+      - "127.0.0.1:15000:15000"
+    networks:
+      default:
+        ipv4_address: 10.77.0.12
+    depends_on:
+      - challtestsrv
+
+  challtestsrv:
+    image: ghcr.io/letsencrypt/pebble-challtestsrv:latest
+    # Answer every A query with the edge's address; nothing else is needed.
+    command: ["-defaultIPv4", "10.77.0.10", "-defaultIPv6", "", "-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", ""]
+    networks:
+      default:
+        ipv4_address: 10.77.0.11
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.77.0.0/24

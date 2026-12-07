@@ -1,0 +1,83 @@
+# Horizontal scaling on one host, to see how a multi-node deployment fits
+# together: two edges share a Redis routing table (and, through it, the private
+# CA and certificates), and HAProxy spreads raw TCP across them. An agent
+# lands on either edge; a visitor arriving on the other one is handed across
+# the peer link transparently.
+#
+#   cp .env.example .env      # set NORUPO_TOKEN
+#   docker compose -f compose.cluster.yml up -d
+#
+# In production each edge runs on its own machine with the same settings and
+# NORUPO_ADVERTISE_ADDR set to an address the other edges can reach.
+
+name: norupo-cluster
+
+x-edge: &edge
+  image: ${NORUPO_IMAGE:-ghcr.io/mahmoud-walid/norupo-server:latest}
+  build:
+    context: ..
+    target: server
+  restart: unless-stopped
+  depends_on:
+    redis:
+      condition: service_healthy
+  configs:
+    - source: tokens
+      target: /run/norupo/tokens.json
+  expose: ["7000", "7100", "8080", "8443"]
+
+x-edge-env: &edge-env
+  NORUPO_REDIS_URL: redis://redis:6379
+  NORUPO_BASE_DOMAIN: ${NORUPO_BASE_DOMAIN:-localhost}
+  NORUPO_TLS: ${NORUPO_TLS:-self-signed}
+  NORUPO_HTTPS_REDIRECT: ${NORUPO_HTTPS_REDIRECT:-false}
+  NORUPO_TOKENS_FILE: /run/norupo/tokens.json
+  NORUPO_TCP_PORTS: ${NORUPO_TCP_PORT_FIRST:-20000}-${NORUPO_TCP_PORT_LAST:-20019}
+  NORUPO_LOG: ${NORUPO_LOG:-info}
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  edge1:
+    <<: *edge
+    environment:
+      <<: *edge-env
+      NORUPO_NODE_ID: edge1
+      NORUPO_ADVERTISE_ADDR: edge1:7100
+
+  edge2:
+    <<: *edge
+    environment:
+      <<: *edge-env
+      NORUPO_NODE_ID: edge2
+      NORUPO_ADVERTISE_ADDR: edge2:7100
+
+  lb:
+    image: haproxy:3.0-alpine
+    restart: unless-stopped
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on: [edge1, edge2]
+    ports:
+      - "${NORUPO_HTTP_PORT:-80}:80"
+      - "${NORUPO_HTTPS_PORT:-443}:443"
+      - "${NORUPO_CONTROL_PORT:-7000}:7000"
+      - "${NORUPO_TCP_PORT_FIRST:-20000}-${NORUPO_TCP_PORT_LAST:-20019}:${NORUPO_TCP_PORT_FIRST:-20000}-${NORUPO_TCP_PORT_LAST:-20019}"
+
+configs:
+  tokens:
+    content: |
+      {"${NORUPO_TOKEN:?set NORUPO_TOKEN in deploy/.env}": {"account_id": "default", "display_name": "default"}}
+
+volumes:
+  redis-data:

@@ -8,7 +8,6 @@ edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
 repository = "https://github.com/Mahmoud-walid/Norupo-tunnel"
-homepage = "https://github.com/Mahmoud-walid/Norupo-tunnel"
 authors = ["Mahmoud Walid"]
 
 [workspace.dependencies]

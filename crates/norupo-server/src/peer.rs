@@ -59,6 +59,7 @@ impl PeerClient {
         req: Request<Incoming>,
     ) -> Response<ResponseBody> {
         let (mut parts, body) = req.into_parts();
+        downgrade_to_http1(&mut parts);
 
         let path_and_query = parts
             .uri
@@ -105,6 +106,42 @@ impl PeerClient {
                     "The edge node holding this tunnel did not answer. It may have just restarted; retry shortly.",
                 )
             }
+        }
+    }
+}
+
+/// Rewrites a request that arrived over HTTP/2 (an HTTPS visitor whose client
+/// negotiated `h2`) into HTTP/1.1 form for the peer link, which speaks
+/// HTTP/1.1 only. Without this the client refuses to send it at all.
+fn downgrade_to_http1(parts: &mut http::request::Parts) {
+    if parts.version == http::Version::HTTP_11 || parts.version == http::Version::HTTP_10 {
+        return;
+    }
+    parts.version = http::Version::HTTP_11;
+
+    // HTTP/2 carries the host in `:authority`, which is about to be replaced
+    // by the peer's address; the owner routes on `Host`, so carry it over.
+    if !parts.headers.contains_key(http::header::HOST) {
+        if let Some(value) = parts
+            .uri
+            .authority()
+            .and_then(|a| http::HeaderValue::from_str(a.as_str()).ok())
+        {
+            parts.headers.insert(http::header::HOST, value);
+        }
+    }
+
+    // HTTP/2 may split cookies across several fields; HTTP/1.1 requires one
+    // (RFC 9113, section 8.2.3).
+    let cookies: Vec<_> = parts
+        .headers
+        .get_all(http::header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(str::to_owned))
+        .collect();
+    if cookies.len() > 1 {
+        if let Ok(joined) = http::HeaderValue::from_str(&cookies.join("; ")) {
+            parts.headers.insert(http::header::COOKIE, joined);
         }
     }
 }
@@ -192,6 +229,26 @@ const MAX_HANDOFF_HEAD: usize = 8 * 1024;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn http2_requests_are_rewritten_for_the_http1_peer_link() {
+        let req = http::Request::builder()
+            .version(http::Version::HTTP_2)
+            .uri("https://app.example.com/path?q=1")
+            .header(http::header::COOKIE, "a=1")
+            .header(http::header::COOKIE, "b=2")
+            .body(())
+            .unwrap();
+        let (mut parts, ()) = req.into_parts();
+        super::downgrade_to_http1(&mut parts);
+        assert_eq!(parts.version, http::Version::HTTP_11);
+        assert_eq!(parts.headers[http::header::HOST], "app.example.com");
+        assert_eq!(
+            parts.headers.get_all(http::header::COOKIE).iter().count(),
+            1
+        );
+        assert_eq!(parts.headers[http::header::COOKIE], "a=1; b=2");
+    }
+
     use super::*;
 
     #[test]

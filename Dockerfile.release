@@ -1,0 +1,32 @@
+# syntax=docker/dockerfile:1.7
+#
+# Packages already-built static musl binaries into multi-arch images; used by
+# the release workflow so images ship the exact binaries attached to the GitHub
+# release. Expects this layout in the build context:
+#
+#   dist/amd64/{norupo,norupo-server}
+#   dist/arm64/{norupo,norupo-server}
+#   dist/state/            (an empty directory)
+#
+# Nothing here runs a command, so building for a foreign architecture needs
+# no emulation.
+
+FROM gcr.io/distroless/static-debian12:nonroot AS agent
+ARG TARGETARCH
+COPY --chmod=0755 dist/${TARGETARCH}/norupo /usr/local/bin/norupo
+ENTRYPOINT ["/usr/local/bin/norupo"]
+
+FROM gcr.io/distroless/static-debian12:nonroot AS server
+ARG TARGETARCH
+COPY --chmod=0755 dist/${TARGETARCH}/norupo-server /usr/local/bin/norupo-server
+COPY --chown=nonroot:nonroot dist/state /var/lib/norupo
+ENV NORUPO_CONTROL_ADDR=0.0.0.0:7000 \
+    NORUPO_HTTP_ADDR=0.0.0.0:8080 \
+    NORUPO_HTTPS_ADDR=0.0.0.0:8443 \
+    NORUPO_PEER_ADDR=0.0.0.0:7100 \
+    NORUPO_TLS_DIR=/var/lib/norupo/tls
+VOLUME ["/var/lib/norupo"]
+EXPOSE 7000 7100 8080 8443
+HEALTHCHECK --interval=10s --timeout=5s --start-period=5s --retries=3 \
+    CMD ["/usr/local/bin/norupo-server", "--healthcheck"]
+ENTRYPOINT ["/usr/local/bin/norupo-server"]

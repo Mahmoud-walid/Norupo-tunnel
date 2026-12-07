@@ -160,6 +160,12 @@ pub struct ServerConfig {
     /// Log filter, e.g. `info` or `norupo_server=debug,tower=warn`.
     #[arg(long, env = "NORUPO_LOG", default_value = "info")]
     pub log: String,
+
+    /// Probe a running edge's `/__norupo/healthz` on `--peer-addr` and exit
+    /// 0 if it answers 200, 1 otherwise. Meant for container health checks,
+    /// where the image has no shell or curl.
+    #[arg(long)]
+    pub healthcheck: bool,
 }
 
 /// How the edge terminates TLS. See `--tls`.

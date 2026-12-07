@@ -472,6 +472,49 @@ pub async fn tls_connect(
     connector.connect(name, tcp).await
 }
 
+/// `GET path` over HTTPS with HTTP/2 negotiated by ALPN, as most browsers
+/// and `curl` do. The host travels in `:authority`, not in a `Host` header.
+pub async fn https2_get(
+    addr: SocketAddr,
+    host: &str,
+    root_pem: &[u8],
+    path: &str,
+) -> std::io::Result<HttpsResponse> {
+    let tls = tls_connect(addr, host, root_pem, &[b"h2"]).await?;
+    assert_eq!(
+        tls.get_ref().1.alpn_protocol(),
+        Some(&b"h2"[..]),
+        "the edge should negotiate HTTP/2"
+    );
+    let (mut sender, conn) = hyper::client::conn::http2::handshake(
+        hyper_util::rt::TokioExecutor::new(),
+        TokioIo::new(tls),
+    )
+    .await
+    .map_err(std::io::Error::other)?;
+    tokio::spawn(conn);
+    let request = Request::builder()
+        .version(http::Version::HTTP_2)
+        .uri(format!("https://{host}{path}"))
+        .body(Full::new(Bytes::new()))
+        .expect("valid request");
+    let response = sender
+        .send_request(request)
+        .await
+        .map_err(std::io::Error::other)?;
+    let (parts, body) = response.into_parts();
+    let body = body
+        .collect()
+        .await
+        .map(|c| c.to_bytes())
+        .map_err(std::io::Error::other)?;
+    Ok(HttpsResponse {
+        status: parts.status,
+        headers: parts.headers,
+        body,
+    })
+}
+
 /// `GET path` over HTTPS/1.1 to `addr`, as a browser would after resolving
 /// `host` to the edge.
 pub async fn https_get(
