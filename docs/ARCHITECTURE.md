@@ -160,6 +160,13 @@ Session teardown releases every routing claim the session held — but only if
 that session still owns it. A node coming back from a network partition must
 not delete a claim that a newer session has since taken over.
 
+A node that is shutting down (`SIGTERM`, `docker stop`) runs that teardown for
+every local session before it exits, then ends each agent's RPC with
+`UNAVAILABLE`. Its claims are free before the agents notice, so they
+re-register through the load balancer on a surviving node without waiting out
+the claim TTL. Draining is capped at 8 seconds, below the 10 that container
+runtimes allow before `SIGKILL`.
+
 ## Security posture
 
 * With `--tls`, the edge terminates TLS itself (rustls) on the public HTTPS

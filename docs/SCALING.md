@@ -74,6 +74,9 @@ proxies the request to that node's internal peer listener:
   the node returns `508` instead of ping-ponging.
 * The peer client pools connections. At fleet scale, a fresh TCP handshake per
   hand-off is what exhausts ephemeral ports.
+* The peer link is HTTP/1.1. A visitor that negotiated HTTP/2 over HTTPS is
+  translated on the way across: `:authority` becomes `Host`, and split
+  `cookie` fields are joined, as RFC 9113 requires.
 
 The cost of a hand-off is one extra intra-datacenter round trip. If you want to
 avoid paying it on most requests, see "Reducing hand-offs" below.

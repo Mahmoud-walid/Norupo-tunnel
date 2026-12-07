@@ -1,5 +1,8 @@
 # Contributing
 
+Looking for something to work on? [ROADMAP.md](ROADMAP.md) lists planned work
+and a set of good first issues, each scoped to one area of the code.
+
 ## Before you open a pull request
 
 ```sh
@@ -9,7 +12,9 @@ cargo test --workspace
 ```
 
 CI runs all three on Linux, macOS and Windows, plus a build with
-`--no-default-features` (no Redis) and `cargo doc` with warnings denied. A PR
+`--no-default-features` (no Redis), `cargo doc` with warnings denied, an ACME
+flow against Pebble, `cargo package` for every crate, and a Docker image build
+with a Compose smoke test. A PR
 is mergeable when the **CI passed** check is green.
 
 ## Where things live

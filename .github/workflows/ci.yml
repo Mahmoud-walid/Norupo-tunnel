@@ -160,7 +160,14 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # Verify in a target directory the cache never restores. Cargo treats
+      # the freshly packaged workspace crates as registry crates, which it
+      # fingerprints by version alone; a cached build of an older
+      # `norupo-core 0.1.1` would otherwise be reused and the check would
+      # fail (or pass) against stale code.
       - run: cargo package --workspace --locked
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/package-verify
 
   docker:
     name: Docker image and Compose

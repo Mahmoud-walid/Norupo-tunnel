@@ -33,8 +33,51 @@ except you run the edge.
 * **Runs everywhere.** Linux (any distro, via static musl builds), macOS
   (Intel and Apple Silicon), Windows.
 
-> **Status:** early. HTTP and raw TCP tunnels are complete and covered by
-> end-to-end and cross-node tests.
+> **Status:** early, pre-1.0. HTTP and raw TCP tunnels, built-in TLS and
+> multi-node clusters are complete and covered by end-to-end and cross-node
+> tests, including a real ACME flow against Pebble. See the
+> [roadmap](ROADMAP.md) for what comes next.
+
+## Why Norupo
+
+Exposing a local port to the internet is an everyday need: webhooks from a
+payment provider, a demo for a client, a mobile app talking to a laptop, an
+SSH session into a machine behind NAT. The popular tools solve it by running
+the public edge *for* you. That is convenient, but every request then passes
+through someone else's network, under their account, pricing, limits and
+terms. Custom domains, reserved names and TCP ports are often paid extras.
+
+Self-hosted alternatives exist and work well on one server. What is hard is
+everything around them: certificates, a reverse proxy in front, and growing
+past a single machine without sticky load balancing.
+
+Norupo is built for that gap:
+
+* **You own the edge.** It is one static binary or a ~5 MB container. Your
+  traffic, logs and domain never touch a third party.
+* **No sidecars for TLS.** The edge obtains certificates itself, from any ACME
+  CA or from a private CA it runs. You need no Caddy, nginx, cert-manager or
+  DNS-provider API.
+* **It scales out, not just up.** Any number of edge nodes share one Redis
+  routing table. A visitor can land on any node, and the connection is handed
+  to the node holding the agent, for HTTP, HTTPS and TCP alike.
+* **It is built for long-lived connections.** All of an agent's traffic shares
+  one multiplexed gRPC stream with per-stream flow control, so a slow laptop
+  slows its own tunnel, not the edge.
+
+| | Norupo | ngrok | Cloudflare Tunnel | frp |
+|---|---|---|---|---|
+| Who runs the public edge | You | ngrok (hosted) | Cloudflare (its network) | You |
+| Source | Edge and agent, Apache-2.0 | Agent closed source (v2 and later) | Agent (`cloudflared`) open source; edge is Cloudflare's | Apache-2.0 |
+| Third-party account needed | No | Yes | Yes, for tunnels on your own domain | No |
+| Automatic certificates, no proxy in front | Yes (any ACME CA, or a private CA) | Managed by ngrok | Managed by Cloudflare | Not built in |
+| Several edge nodes, any node serves any tunnel | Yes (shared Redis routing table) | Operated by ngrok | Operated by Cloudflare | Not built in |
+| HTTP and raw TCP | Yes | Yes | Yes (arbitrary TCP needs `cloudflared` or WARP on the client) | Yes, plus UDP |
+
+<sub>Competitor columns summarise each project's public documentation as of
+December 2026. These products change; check before relying on a row, and
+corrections are welcome. frp is the closest relative and the better choice
+today if you need UDP or its plugin ecosystem.</sub>
 
 ## Install
 
@@ -92,6 +135,21 @@ curl -fsSL https://raw.githubusercontent.com/Mahmoud-walid/Norupo-tunnel/main/sc
 irm https://raw.githubusercontent.com/Mahmoud-walid/Norupo-tunnel/main/scripts/install.ps1 | iex
 ```
 
+**Docker** — multi-arch images (linux/amd64, linux/arm64) on GHCR:
+
+```sh
+docker run --rm ghcr.io/mahmoud-walid/norupo --help    # the agent
+docker pull ghcr.io/mahmoud-walid/norupo-server          # the edge
+```
+
+For a complete edge with TLS in one command, see [Docker Compose](#docker-compose).
+
+**crates.io** (from the first release published there):
+
+```sh
+cargo install norupo norupo-server     # or: cargo binstall norupo
+```
+
 **From source** — needs a Rust toolchain, nothing else. `protoc` is vendored by
 the build, so there is no system protobuf dependency on any platform:
 
@@ -147,6 +205,21 @@ handshake) work as they would on a direct connection.
 compatible protocol version.
 
 ## Running a real edge
+
+### Docker Compose
+
+The fastest path is [`deploy/`](deploy/README.md): a self-contained Compose
+stack with built-in TLS and no service outside the file.
+
+```sh
+cd deploy && cp .env.example .env    # set NORUPO_TOKEN and NORUPO_BASE_DOMAIN
+docker compose up -d
+```
+
+The same directory has an offline ACME flow against a local Pebble CA, and a
+two-edge cluster behind HAProxy. To run the binary directly instead:
+
+### On a server
 
 1. **DNS.** Point a wildcard record at the edge: `*.tunnel.example.com`, plus
    the bare `tunnel.example.com` that agents dial.
@@ -239,6 +312,8 @@ the path from one node to a very large fleet.
 | [`crates/norupo-core`](crates/norupo-core) | Routing keys, the routing table, auth. Transport-agnostic. |
 | [`crates/norupo-server`](crates/norupo-server) | The edge: gRPC control plane, public ingress, peer hand-off. |
 | [`crates/norupo`](crates/norupo) | The `norupo` agent CLI (also usable as a library). |
+| [`deploy/`](deploy) | Docker Compose stacks: single edge, offline ACME, cluster. |
+| [`packaging/`](packaging) | systemd unit, AUR and pacman packaging. |
 
 ## Development
 
@@ -254,7 +329,8 @@ two-node cluster that exercises cross-node hand-off. CI runs everything on
 Linux, macOS and Windows.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit
-together, and [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.
+together, and [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. The
+[roadmap](ROADMAP.md) lists planned work and a set of good first issues.
 
 ## License
 

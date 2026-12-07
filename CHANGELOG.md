@@ -38,6 +38,9 @@ While Norupo is pre-1.0, a breaking change may ship in a minor release.
   two-edge cluster on Redis behind HAProxy. None of them needs a service
   outside the Compose file. Release tags publish multi-arch images
   (linux/amd64, linux/arm64) to GHCR, built from the release binaries.
+- `ROADMAP.md` with planned work and a list of good first issues, and a
+  "Why Norupo" section in the README that compares it with ngrok, Cloudflare
+  Tunnel and frp.
 - `norupo-server --healthcheck`, so images without a shell can still have a
   container health check.
 - Every crate is publishable to crates.io; releases publish them with Trusted
