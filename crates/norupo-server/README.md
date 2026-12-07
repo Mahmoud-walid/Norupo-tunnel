@@ -1,7 +1,7 @@
 # norupo-server
 
 The [Norupo](https://github.com/Mahmoud-walid/Norupo-tunnel) edge server: a
-gRPC control plane for agents, public HTTP ingress, and an
+gRPC control plane for agents, public HTTP and raw TCP ingress, and an
 internal peer listener that lets any node in a cluster serve any tunnel.
 
 ```sh

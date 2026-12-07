@@ -11,6 +11,14 @@ While Norupo is pre-1.0, a breaking change may ship in a minor release.
 
 ### Added
 
+- Raw TCP tunnels, end to end: `norupo tcp 5432 [--remote-port N]` on the
+  agent, `--tcp-ports 20000-20099` on the edge. Ports are claimed in the shared
+  routing table, so claims are cluster-wide; omitting `--remote-port` lets the
+  edge pick a free port. Every node listens on the whole port set and hands a
+  connection that lands on the wrong node to the owner over the peer listener.
+  Half-close and server-speaks-first protocols are preserved. No wire protocol
+  change: `TcpTunnelSpec` and `STREAM_KIND_TCP` were already defined.
+
 - A signed pacman repository, published to the `repo-x86_64` and
   `repo-aarch64` release tags on every tagged release. Adding one block to
   `/etc/pacman.conf` makes `pacman -S norupo-bin` and `pacman -Syu` work with

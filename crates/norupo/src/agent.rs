@@ -5,6 +5,9 @@
 //!   edge ◀──ResponseHead/Data── agent ◀─HTTP──  localhost:3000
 //! ```
 //!
+//! A TCP tunnel is the same picture with the HTTP client replaced by a plain
+//! socket: each public connection becomes one stream, piped byte for byte.
+//!
 //! Everything below is driven by a single read loop. Per-request work happens
 //! on spawned tasks so that one slow local handler cannot stall the session's
 //! control traffic — which is the whole reason the protocol multiplexes in the
@@ -13,7 +16,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::Frame;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -22,9 +25,10 @@ use hyper_util::rt::TokioExecutor;
 use norupo_proto::tunnel_control_client::TunnelControlClient;
 use norupo_proto::{
     client_frame, open_tunnel, server_frame, ClientFrame, Header, Hello, HttpResponseHead,
-    HttpTunnelSpec, OpenTunnel, Pong, ResetCode, StreamData, StreamEnd, StreamOpen, StreamReset,
-    TunnelStatus, WindowUpdate, PROTOCOL_VERSION,
+    HttpTunnelSpec, OpenTunnel, Pong, ResetCode, StreamData, StreamEnd, StreamKind, StreamOpen,
+    StreamReset, TcpTunnelSpec, TunnelStatus, WindowUpdate, PROTOCOL_VERSION,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex, Semaphore};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
@@ -41,9 +45,21 @@ const OUTBOUND_QUEUE: usize = 1024;
 /// Per-stream request-body buffer, in frames.
 const BODY_QUEUE: usize = 16;
 
+/// Which kind of tunnel the agent publishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TunnelProtocol {
+    /// Public HTTP(S), routed by hostname.
+    #[default]
+    Http,
+    /// Raw TCP, routed by public port.
+    Tcp,
+}
+
 /// What the agent is asked to publish.
 #[derive(Debug, Clone)]
 pub struct AgentOptions {
+    /// HTTP or raw TCP.
+    pub protocol: TunnelProtocol,
     /// gRPC endpoint of the edge.
     pub server: String,
     /// Bearer token.
@@ -56,6 +72,8 @@ pub struct AgentOptions {
     pub domain: Option<String>,
     /// Rewrite `Host` to the forward target.
     pub rewrite_host: bool,
+    /// Requested public port for a TCP tunnel. `None` lets the edge pick.
+    pub remote_port: Option<u16>,
     /// Reconnect attempts before giving up. 0 == forever.
     pub max_retries: u32,
 }
@@ -95,9 +113,39 @@ struct SessionCtx {
     streams: Mutex<HashMap<u64, StreamState>>,
     http: LocalClient,
     options: AgentOptions,
+    /// Every per-stream task. Aborted when the session ends: a stream task
+    /// holds a clone of `outbound`, so one left running would keep the gRPC
+    /// stream - and the edge's view of this session - alive after the agent
+    /// was told to stop.
+    tasks: std::sync::Mutex<tokio::task::JoinSet<()>>,
+}
+
+/// Aborts a spawned task when dropped, so helper tasks die with their parent.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl SessionCtx {
+    /// Spawns a per-stream task that is aborted when the session ends.
+    fn spawn_stream_task(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+        // Reap finished tasks so the set does not grow with every request.
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(task);
+    }
+
+    /// Aborts every stream task; called once the session is over.
+    fn abort_stream_tasks(&self) {
+        self.tasks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .abort_all();
+    }
+
     async fn send(&self, payload: client_frame::Payload) -> bool {
         self.outbound
             .send(ClientFrame {
@@ -220,8 +268,22 @@ async fn run_session(
         streams: Mutex::new(HashMap::new()),
         http: Client::builder(TokioExecutor::new()).build(HttpConnector::new()),
         options: options.clone(),
+        tasks: std::sync::Mutex::new(tokio::task::JoinSet::new()),
     });
 
+    let result = drive_session(&ctx, events, &mut inbound, &mut shutdown).await;
+    ctx.abort_stream_tasks();
+    result
+}
+
+/// The session read loop, split out so `run_session` can clean up after it
+/// however it ends.
+async fn drive_session(
+    ctx: &Arc<SessionCtx>,
+    events: &mpsc::Sender<AgentEvent>,
+    inbound: &mut tonic::Streaming<norupo_proto::ServerFrame>,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<(), SessionError> {
     loop {
         let frame = tokio::select! {
             frame = inbound.next() => frame,
@@ -234,7 +296,7 @@ async fn run_session(
         match frame {
             Some(Ok(frame)) => {
                 if let Some(payload) = frame.payload {
-                    handle_server_frame(&ctx, events, payload).await;
+                    handle_server_frame(ctx, events, payload).await;
                 }
             }
             Some(Err(status)) => {
@@ -305,7 +367,10 @@ async fn handle_server_frame(
             // One task per public request: a slow local handler must not block
             // the session read loop.
             let ctx = Arc::clone(ctx);
-            tokio::spawn(async move { serve_stream(ctx, open, body_rx, send_credit).await });
+            let task_ctx = Arc::clone(&ctx);
+            ctx.spawn_stream_task(async move {
+                serve_stream(task_ctx, open, body_rx, send_credit).await;
+            });
         }
         server_frame::Payload::Data(data) => {
             let stream_id = data.stream_id;
@@ -379,6 +444,10 @@ async fn serve_stream(
     send_credit: Arc<Semaphore>,
 ) {
     let stream_id = open.stream_id;
+    if open.kind == StreamKind::Tcp as i32 {
+        serve_tcp_stream(ctx, open, body_rx, send_credit).await;
+        return;
+    }
     let Some(head) = open.http else {
         reset(
             &ctx,
@@ -513,6 +582,127 @@ async fn serve_stream(
     ctx.drop_stream(stream_id).await;
 }
 
+/// Pipes one public TCP connection to a fresh connection to the local service.
+///
+/// Both directions run concurrently and keep half-close semantics: EOF from
+/// the local service becomes `StreamEnd`, and `StreamEnd` from the edge shuts
+/// down our write side while the local service may still answer. An edge
+/// `Reset` (the public client vanished) drops the local connection at once.
+async fn serve_tcp_stream(
+    ctx: Arc<SessionCtx>,
+    open: StreamOpen,
+    mut body_rx: mpsc::Receiver<Result<Frame<Bytes>, std::io::Error>>,
+    send_credit: Arc<Semaphore>,
+) {
+    let stream_id = open.stream_id;
+    let local = match tokio::net::TcpStream::connect(&ctx.options.forward_addr).await {
+        Ok(local) => local,
+        Err(e) => {
+            warn!(target = %ctx.options.forward_addr, error = %e, "local service unreachable");
+            reset(
+                &ctx,
+                stream_id,
+                ResetCode::LocalUnreachable,
+                &format!("cannot reach {}: {e}", ctx.options.forward_addr),
+            )
+            .await;
+            ctx.drop_stream(stream_id).await;
+            return;
+        }
+    };
+    let _ = local.set_nodelay(true);
+    debug!(stream_id, remote = %open.remote_addr, "TCP stream opened");
+    let (mut local_rd, mut local_wr) = local.into_split();
+
+    // Edge -> local. `true` means a clean half-close from the edge.
+    let edge_credit = Arc::clone(&send_credit);
+    let mut downstream: tokio::task::JoinHandle<bool> = tokio::spawn(async move {
+        while let Some(frame) = body_rx.recv().await {
+            let Ok(data) = frame.map(Frame::into_data) else {
+                return false;
+            };
+            if let Ok(data) = data {
+                if local_wr.write_all(&data).await.is_err() {
+                    return false;
+                }
+            }
+        }
+        // The body channel ends both on `End` and on `Reset`. A reset also
+        // closes the stream's credit, which is how the two are told apart.
+        if edge_credit.is_closed() {
+            return false;
+        }
+        let _ = local_wr.shutdown().await;
+        true
+    });
+
+    // Local -> edge. `true` means the local service closed cleanly.
+    let up_ctx = Arc::clone(&ctx);
+    let mut upstream = tokio::spawn(async move {
+        let mut buf = BytesMut::with_capacity(MAX_CHUNK);
+        loop {
+            buf.reserve(MAX_CHUNK);
+            match local_rd.read_buf(&mut buf).await {
+                Ok(0) => {
+                    up_ctx
+                        .send(client_frame::Payload::End(StreamEnd {
+                            stream_id,
+                            trailers: Vec::new(),
+                        }))
+                        .await;
+                    return true;
+                }
+                Ok(_) => {
+                    let chunk = buf.split().freeze();
+                    if !send_payload(&up_ctx, stream_id, &send_credit, chunk).await {
+                        return false;
+                    }
+                }
+                Err(e) => {
+                    debug!(stream_id, error = %e, "local TCP read failed");
+                    return false;
+                }
+            }
+        }
+    });
+
+    // If this task is aborted (session over), take both halves down with it.
+    let _guards = (
+        AbortOnDrop(downstream.abort_handle()),
+        AbortOnDrop(upstream.abort_handle()),
+    );
+
+    let clean = tokio::select! {
+        up = &mut upstream => {
+            if up.unwrap_or(false) {
+                downstream.await.unwrap_or(false)
+            } else {
+                downstream.abort();
+                false
+            }
+        }
+        down = &mut downstream => {
+            if down.unwrap_or(false) {
+                upstream.await.unwrap_or(false)
+            } else {
+                upstream.abort();
+                false
+            }
+        }
+    };
+
+    if !clean && !ctx.outbound.is_closed() {
+        reset(
+            &ctx,
+            stream_id,
+            ResetCode::PeerClosed,
+            "local connection closed",
+        )
+        .await;
+    }
+    ctx.drop_stream(stream_id).await;
+}
+
 /// Sends response bytes upstream, honouring the edge's flow-control window.
 async fn send_payload(
     ctx: &Arc<SessionCtx>,
@@ -554,14 +744,21 @@ async fn reset(ctx: &Arc<SessionCtx>, stream_id: u64, code: ResetCode, message: 
 
 /// Builds the registration request from CLI options.
 pub fn build_open_tunnel(options: &AgentOptions) -> OpenTunnel {
-    OpenTunnel {
-        request_id: format!("req_{}", now_ms()),
-        spec: Some(open_tunnel::Spec::Http(HttpTunnelSpec {
+    let spec = match options.protocol {
+        TunnelProtocol::Http => open_tunnel::Spec::Http(HttpTunnelSpec {
             subdomain: options.subdomain.clone().unwrap_or_default(),
             custom_domain: options.domain.clone().unwrap_or_default(),
             forward_to: options.forward_addr.clone(),
             rewrite_host_header: options.rewrite_host,
-        })),
+        }),
+        TunnelProtocol::Tcp => open_tunnel::Spec::Tcp(TcpTunnelSpec {
+            remote_port: u32::from(options.remote_port.unwrap_or(0)),
+            forward_to: options.forward_addr.clone(),
+        }),
+    };
+    OpenTunnel {
+        request_id: format!("req_{}", now_ms()),
+        spec: Some(spec),
     }
 }
 
@@ -591,6 +788,8 @@ mod tests {
 
     fn options() -> AgentOptions {
         AgentOptions {
+            protocol: TunnelProtocol::Http,
+            remote_port: None,
             server: "http://127.0.0.1:7000".into(),
             token: "tok".into(),
             forward_addr: "127.0.0.1:3000".into(),
@@ -611,6 +810,31 @@ mod tests {
                 assert_eq!(spec.forward_to, "127.0.0.1:3000");
             }
             other => panic!("expected an HTTP spec, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tcp_options_build_a_tcp_spec() {
+        let opts = AgentOptions {
+            protocol: TunnelProtocol::Tcp,
+            remote_port: Some(20_042),
+            forward_addr: "127.0.0.1:5432".into(),
+            ..options()
+        };
+        match build_open_tunnel(&opts).spec {
+            Some(open_tunnel::Spec::Tcp(spec)) => {
+                assert_eq!(spec.remote_port, 20_042);
+                assert_eq!(spec.forward_to, "127.0.0.1:5432");
+            }
+            other => panic!("expected a TCP spec, got {other:?}"),
+        }
+        let auto = AgentOptions {
+            remote_port: None,
+            ..opts
+        };
+        match build_open_tunnel(&auto).spec {
+            Some(open_tunnel::Spec::Tcp(spec)) => assert_eq!(spec.remote_port, 0),
+            other => panic!("expected a TCP spec, got {other:?}"),
         }
     }
 

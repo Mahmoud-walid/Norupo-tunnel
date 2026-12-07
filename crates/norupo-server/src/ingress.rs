@@ -93,8 +93,10 @@ pub async fn serve(
                 async move { Ok::<_, Infallible>(handle(state, peers, role, req, remote_addr).await) }
             });
 
+            // `with_upgrades` is what lets the peer listener turn a request
+            // into a raw TCP hand-off.
             if let Err(e) = builder
-                .serve_connection(TokioIo::new(stream), service)
+                .serve_connection_with_upgrades(TokioIo::new(stream), service)
                 .await
             {
                 debug!(error = %e, "connection ended");
@@ -111,6 +113,14 @@ pub async fn handle(
     req: Request<Incoming>,
     remote_addr: SocketAddr,
 ) -> Response<ResponseBody> {
+    if role == Role::Peer
+        && req
+            .uri()
+            .path()
+            .starts_with(crate::tcp_ingress::HANDOFF_PREFIX)
+    {
+        return crate::tcp_ingress::accept_handoff(&state, req).await;
+    }
     if req.uri().path().starts_with(INTERNAL_PREFIX) {
         return internal_endpoint(&state, role, req.uri().path());
     }

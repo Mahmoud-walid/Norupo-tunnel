@@ -16,9 +16,11 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ConnBuilder;
-use norupo::{AgentEvent, AgentOptions};
+use norupo::{AgentEvent, AgentOptions, TunnelProtocol};
+use norupo_server::config::PortSet;
 use norupo_server::{start, RunningServer, ServerConfig};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 
 /// How long a test waits for a tunnel to come online before failing.
@@ -162,15 +164,54 @@ pub async fn start_agent(
     target: SocketAddr,
     subdomain: Option<&str>,
 ) -> Result<RunningAgent, String> {
-    let options = AgentOptions {
-        server: format!("http://{}", edge.control_addr),
-        token: "test-token".into(),
-        forward_addr: target.to_string(),
-        subdomain: subdomain.map(str::to_string),
-        domain: None,
-        rewrite_host: false,
-        max_retries: 3,
-    };
+    start_agent_with(
+        edge,
+        AgentOptions {
+            protocol: TunnelProtocol::Http,
+            remote_port: None,
+            server: String::new(),
+            token: "test-token".into(),
+            forward_addr: target.to_string(),
+            subdomain: subdomain.map(str::to_string),
+            domain: None,
+            rewrite_host: false,
+            max_retries: 3,
+        },
+    )
+    .await
+}
+
+/// Starts a raw TCP agent against `edge`, forwarding to `target`.
+pub async fn start_tcp_agent(
+    edge: &RunningServer,
+    target: SocketAddr,
+    remote_port: Option<u16>,
+) -> Result<RunningAgent, String> {
+    start_agent_with(
+        edge,
+        AgentOptions {
+            protocol: TunnelProtocol::Tcp,
+            remote_port,
+            server: String::new(),
+            token: "test-token".into(),
+            forward_addr: target.to_string(),
+            subdomain: None,
+            domain: None,
+            rewrite_host: false,
+            max_retries: 3,
+        },
+    )
+    .await
+}
+
+/// Starts an agent with explicit options, pointed at `edge`'s control plane.
+pub async fn start_agent_with(
+    edge: &RunningServer,
+    mut options: AgentOptions,
+) -> Result<RunningAgent, String> {
+    if options.server.is_empty() {
+        options.server = format!("http://{}", edge.control_addr);
+    }
 
     let (events_tx, mut events_rx) = mpsc::channel(64);
     let (shutdown, shutdown_rx) = watch::channel(false);
@@ -202,6 +243,141 @@ pub async fn start_agent(
     tokio::time::timeout(READY_TIMEOUT, wait)
         .await
         .unwrap_or_else(|_| Err("timed out waiting for the tunnel to come online".into()))
+}
+
+impl RunningAgent {
+    /// The public port of a TCP tunnel (`tcp://host:PORT`).
+    pub fn tcp_port(&self) -> u16 {
+        self.public_url
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.parse().ok())
+            .expect("a tcp:// public URL with a port")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Raw TCP fixtures
+// ---------------------------------------------------------------------------
+
+/// Finds `n` ports that are free on `ip` right now.
+///
+/// There is an unavoidable window between releasing these and the edge
+/// binding them, but ephemeral ports are handed out round-robin, so a
+/// collision inside that window is vanishingly unlikely.
+pub async fn free_ports(ip: &str, n: usize) -> Vec<u16> {
+    let mut listeners = Vec::with_capacity(n);
+    for _ in 0..n {
+        listeners.push(
+            TcpListener::bind((ip, 0))
+                .await
+                .expect("bind an ephemeral port"),
+        );
+    }
+    listeners
+        .iter()
+        .map(|l| l.local_addr().expect("addr").port())
+        .collect()
+}
+
+/// An edge config with TCP tunnels on `ports`, bound on `ip`.
+pub fn tcp_edge_config(ip: &str, ports: &[u16]) -> ServerConfig {
+    ServerConfig {
+        control_addr: format!("{ip}:0").parse().unwrap(),
+        http_addr: format!("{ip}:0").parse().unwrap(),
+        peer_addr: format!("{ip}:0").parse().unwrap(),
+        base_domain: "localhost".into(),
+        public_scheme: "http".into(),
+        allow_anonymous: true,
+        heartbeat_ms: 1_000,
+        response_timeout_ms: 5_000,
+        tcp_ports: Some(PortSet::new(ports.iter().copied())),
+        tcp_bind_ip: ip.parse().unwrap(),
+        ..ServerConfig::default()
+    }
+}
+
+/// Starts an edge with `n` raw TCP tunnel ports on loopback.
+pub async fn start_tcp_edge(n: usize) -> RunningServer {
+    // Retry on the rare race where a just-released port was taken again.
+    for _ in 0..5 {
+        let ports = free_ports("127.0.0.1", n).await;
+        if let Ok(edge) = start(tcp_edge_config("127.0.0.1", &ports)).await {
+            return edge;
+        }
+    }
+    panic!("could not bind {n} TCP tunnel ports");
+}
+
+/// A local raw TCP service the agent forwards to.
+pub struct TcpApp {
+    pub addr: SocketAddr,
+    /// Fires once per accepted connection when the agent's side of it closes.
+    pub closed: mpsc::UnboundedReceiver<()>,
+}
+
+/// Starts a TCP echo server. It echoes until EOF, then half-closes.
+pub async fn start_echo_server() -> TcpApp {
+    start_tcp_app(None).await
+}
+
+/// Starts a server that speaks first: it writes `banner` on accept, then
+/// echoes like [`start_echo_server`].
+pub async fn start_banner_server(banner: &'static [u8]) -> TcpApp {
+    start_tcp_app(Some(banner)).await
+}
+
+async fn start_tcp_app(banner: Option<&'static [u8]>) -> TcpApp {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind tcp app");
+    let addr = listener.local_addr().expect("tcp app addr");
+    let (closed_tx, closed) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                continue;
+            };
+            let closed_tx = closed_tx.clone();
+            tokio::spawn(async move {
+                if let Some(banner) = banner {
+                    if socket.write_all(banner).await.is_err() {
+                        return;
+                    }
+                }
+                let (mut rd, mut wr) = socket.split();
+                let _ = tokio::io::copy(&mut rd, &mut wr).await;
+                let _ = wr.shutdown().await;
+                let _ = closed_tx.send(());
+            });
+        }
+    });
+    TcpApp { addr, closed }
+}
+
+/// Connects to an edge's public TCP port.
+pub async fn connect_public(edge: &RunningServer, port: u16) -> TcpStream {
+    let ip = edge.tcp_addrs.first().expect("edge has TCP ports").ip();
+    TcpStream::connect((ip, port))
+        .await
+        .expect("connect to the public TCP port")
+}
+
+/// Writes `payload`, half-closes, and reads everything back until EOF.
+pub async fn tcp_round_trip(mut socket: TcpStream, payload: Vec<u8>) -> Vec<u8> {
+    let (mut rd, mut wr) = socket.split();
+    let write = async {
+        wr.write_all(&payload).await.expect("write");
+        wr.shutdown().await.expect("half-close");
+    };
+    let read = async {
+        let mut out = Vec::new();
+        rd.read_to_end(&mut out).await.expect("read");
+        out
+    };
+    let ((), out) = tokio::time::timeout(READY_TIMEOUT, async { tokio::join!(write, read) })
+        .await
+        .expect("TCP round trip timed out");
+    out
 }
 
 /// A response collected from the public edge.

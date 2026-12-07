@@ -332,63 +332,74 @@ async fn register_tunnel(state: &Shared, session: &Arc<Session>, open: OpenTunne
         ));
     }
 
-    let (routing_key, public_url) = match open.spec {
+    // Most registrations have exactly one candidate. An automatically
+    // assigned TCP port has several: the routing table's atomic claim is the
+    // arbiter, so we simply try ports until one is ours. That keeps port
+    // allocation cluster-wide correct without any allocator state of our own.
+    let candidates = match open.spec {
         Some(open_tunnel::Spec::Http(spec)) => match resolve_http_target(state, session, &spec) {
-            Ok(pair) => pair,
+            Ok(pair) => vec![pair],
             Err(e) => return reject(e.to_string()),
         },
-        Some(open_tunnel::Spec::Tcp(spec)) => match resolve_tcp_target(state, &spec) {
-            Ok(pair) => pair,
+        Some(open_tunnel::Spec::Tcp(spec)) => match resolve_tcp_targets(state, &spec) {
+            Ok(candidates) => candidates,
             Err(e) => return reject(e.to_string()),
         },
         None => return reject("OpenTunnel is missing a spec".into()),
     };
 
     let tunnel_id = ids::tunnel_id();
-    let record = RouteRecord {
-        routing_key: routing_key.as_storage_key(),
-        node_id: state.node_id.clone(),
-        node_addr: state.node_addr.clone(),
-        session_id: session.id.clone(),
-        tunnel_id: tunnel_id.clone(),
-        account_id: session.principal.account_id.clone(),
-    };
+    let mut last_taken = None;
+    for (routing_key, public_url) in candidates {
+        let record = RouteRecord {
+            routing_key: routing_key.as_storage_key(),
+            node_id: state.node_id.clone(),
+            node_addr: state.node_addr.clone(),
+            session_id: session.id.clone(),
+            tunnel_id: tunnel_id.clone(),
+            account_id: session.principal.account_id.clone(),
+        };
 
-    match state
-        .registry
-        .claim(&record, state.config.route_ttl())
-        .await
-    {
-        Ok(Claim::Acquired) => {
-            let tunnel = Tunnel {
-                tunnel_id: tunnel_id.clone(),
-                routing_key: record.routing_key.clone(),
-                public_url: public_url.clone(),
-            };
-            session.insert_tunnel(tunnel);
-            info!(
-                session_id = %session.id,
-                routing_key = %record.routing_key,
-                %public_url,
-                "tunnel registered"
-            );
-            TunnelStatus {
-                request_id,
-                tunnel_id,
-                accepted: true,
-                error: String::new(),
-                public_url,
-                routing_key: record.routing_key,
+        match state
+            .registry
+            .claim(&record, state.config.route_ttl())
+            .await
+        {
+            Ok(Claim::Acquired) => {
+                session.insert_tunnel(Tunnel {
+                    tunnel_id: tunnel_id.clone(),
+                    routing_key: record.routing_key.clone(),
+                    public_url: public_url.clone(),
+                });
+                info!(
+                    session_id = %session.id,
+                    routing_key = %record.routing_key,
+                    %public_url,
+                    "tunnel registered"
+                );
+                return TunnelStatus {
+                    request_id,
+                    tunnel_id,
+                    accepted: true,
+                    error: String::new(),
+                    public_url,
+                    routing_key: record.routing_key,
+                };
             }
+            Ok(Claim::Taken(owner)) => last_taken = Some((record.routing_key, owner)),
+            Err(e) => return reject(e.to_string()),
         }
-        Ok(Claim::Taken(owner)) => reject(
+    }
+
+    match last_taken {
+        Some((routing_key, owner)) => reject(
             Error::RouteTaken(format!(
-                "{} (held by session {} on node {})",
-                record.routing_key, owner.session_id, owner.node_id
+                "{routing_key} (held by session {} on node {})",
+                owner.session_id, owner.node_id
             ))
             .to_string(),
         ),
-        Err(e) => reject(e.to_string()),
+        None => reject("every TCP port on this edge is in use".into()),
     }
 }
 
@@ -427,16 +438,39 @@ fn resolve_http_target(
     Ok((RoutingKey::Host(host), url))
 }
 
-fn resolve_tcp_target(state: &Shared, spec: &TcpTunnelSpec) -> Result<(RoutingKey, String), Error> {
+/// How many free-looking ports an automatic TCP assignment tries before
+/// reporting the edge as full. Each attempt is one atomic claim.
+const TCP_ASSIGN_ATTEMPTS: usize = 32;
+
+/// Turns a TCP tunnel request into the routing keys to try, in order.
+fn resolve_tcp_targets(
+    state: &Shared,
+    spec: &TcpTunnelSpec,
+) -> Result<Vec<(RoutingKey, String)>, Error> {
+    let Some(ports) = state.config.tcp_ports.as_ref().filter(|p| !p.is_empty()) else {
+        return Err(Error::InvalidRoute(
+            "TCP tunnels are not enabled on this edge (the operator has not set --tcp-ports)"
+                .into(),
+        ));
+    };
+    let candidate = |port: u16| (RoutingKey::TcpPort(port), state.config.tcp_public_url(port));
+
+    if spec.remote_port == 0 {
+        use rand::seq::SliceRandom;
+        let mut pool = ports.ports().to_vec();
+        pool.shuffle(&mut rand::rng());
+        pool.truncate(TCP_ASSIGN_ATTEMPTS);
+        return Ok(pool.into_iter().map(candidate).collect());
+    }
+
     let port = u16::try_from(spec.remote_port)
         .map_err(|_| Error::InvalidRoute(format!("port {} is out of range", spec.remote_port)))?;
-    if port == 0 {
-        return Err(Error::InvalidRoute(
-            "automatic TCP port assignment is not implemented yet; pass --remote-port".into(),
-        ));
+    if !ports.contains(port) {
+        return Err(Error::InvalidRoute(format!(
+            "port {port} is not one of this edge's TCP ports"
+        )));
     }
-    let url = format!("tcp://{}:{port}", state.config.base_domain);
-    Ok((RoutingKey::TcpPort(port), url))
+    Ok(vec![candidate(port)])
 }
 
 fn now_ms() -> i64 {

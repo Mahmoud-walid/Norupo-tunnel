@@ -40,6 +40,9 @@ pub struct Cli {
 pub enum Command {
     /// Forward public HTTP traffic to a local port or address.
     Http(HttpArgs),
+    /// Forward a public TCP port to a local port or address (databases, SSH,
+    /// game servers, anything that is not HTTP).
+    Tcp(TcpArgs),
     /// Check that the configured edge is reachable and speaks our protocol.
     Doctor,
 }
@@ -66,6 +69,32 @@ pub struct HttpArgs {
     /// Give up after this many reconnect attempts. 0 means never give up.
     #[arg(long, default_value_t = 0)]
     pub max_retries: u32,
+}
+
+#[derive(Debug, Clone, Parser)]
+pub struct TcpArgs {
+    /// Local port (`5432`) or address (`127.0.0.1:5432`) to forward to.
+    #[arg(value_name = "PORT_OR_ADDR")]
+    pub target: String,
+
+    /// Request a specific public port. It must be one of the edge's
+    /// configured TCP ports. Omit to let the edge pick a free one.
+    #[arg(long)]
+    pub remote_port: Option<u16>,
+
+    /// Give up after this many reconnect attempts. 0 means never give up.
+    #[arg(long, default_value_t = 0)]
+    pub max_retries: u32,
+}
+
+impl TcpArgs {
+    /// Resolves the forward target into a dialable `host:port`.
+    ///
+    /// # Errors
+    /// Returns an error when the target is not a port, `host:port` or URL.
+    pub fn forward_addr(&self) -> anyhow::Result<String> {
+        parse_forward_target(&self.target)
+    }
 }
 
 impl HttpArgs {
@@ -103,6 +132,7 @@ pub fn parse_forward_target(raw: &str) -> anyhow::Result<String> {
     let without_scheme = trimmed
         .strip_prefix("http://")
         .or_else(|| trimmed.strip_prefix("https://"))
+        .or_else(|| trimmed.strip_prefix("tcp://"))
         .unwrap_or(trimmed);
     // Drop any path component: we only need the authority.
     let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
@@ -199,8 +229,24 @@ mod tests {
                 assert_eq!(args.forward_addr().unwrap(), "127.0.0.1:3000");
                 assert_eq!(args.subdomain.as_deref(), Some("my-app"));
             }
-            Command::Doctor => panic!("expected the http subcommand"),
+            _ => panic!("expected the http subcommand"),
         }
+    }
+
+    #[test]
+    fn cli_parses_a_tcp_tunnel() {
+        let cli = Cli::parse_from(["norupo", "tcp", "5432", "--remote-port", "20042"]);
+        match cli.command {
+            Command::Tcp(args) => {
+                assert_eq!(args.forward_addr().unwrap(), "127.0.0.1:5432");
+                assert_eq!(args.remote_port, Some(20042));
+            }
+            _ => panic!("expected the tcp subcommand"),
+        }
+        assert_eq!(
+            parse_forward_target("tcp://db.internal:5432").unwrap(),
+            "db.internal:5432"
+        );
     }
 
     #[test]

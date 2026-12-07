@@ -4,7 +4,7 @@
 //! two deployment shapes we care about are "a binary on a VPS" and "a container
 //! in an orchestrator", and those disagree about which one is ergonomic.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use clap::Parser;
@@ -79,9 +79,104 @@ pub struct ServerConfig {
     #[arg(long, env = "NORUPO_WINDOW_BYTES", default_value_t = norupo_proto::DEFAULT_WINDOW)]
     pub window_bytes: u32,
 
+    /// Public ports raw TCP tunnels may use, e.g. `20000-20099` or
+    /// `5432,6379,20000-20009`. Every node in a cluster must be given the same
+    /// set: each node listens on all of them, so a connection can land on any
+    /// node and still be handed to the one holding the agent. Omit to disable
+    /// TCP tunnels entirely.
+    #[arg(long, env = "NORUPO_TCP_PORTS", value_parser = parse_port_set)]
+    pub tcp_ports: Option<PortSet>,
+
+    /// Address the TCP tunnel ports are bound on.
+    #[arg(long, env = "NORUPO_TCP_BIND_IP", default_value = "0.0.0.0")]
+    pub tcp_bind_ip: IpAddr,
+
+    /// Host shown to users in `tcp://HOST:PORT` URLs. Defaults to the base
+    /// domain.
+    #[arg(long, env = "NORUPO_TCP_PUBLIC_HOST")]
+    pub tcp_public_host: Option<String>,
+
     /// Log filter, e.g. `info` or `norupo_server=debug,tower=warn`.
     #[arg(long, env = "NORUPO_LOG", default_value = "info")]
     pub log: String,
+}
+
+/// A set of TCP ports, kept sorted and de-duplicated.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PortSet(Vec<u16>);
+
+impl PortSet {
+    /// Builds a set from any list of ports.
+    #[must_use]
+    pub fn new(ports: impl IntoIterator<Item = u16>) -> Self {
+        let mut ports: Vec<u16> = ports.into_iter().collect();
+        ports.sort_unstable();
+        ports.dedup();
+        Self(ports)
+    }
+
+    #[must_use]
+    pub fn contains(&self, port: u16) -> bool {
+        self.0.binary_search(&port).is_ok()
+    }
+
+    #[must_use]
+    pub fn ports(&self) -> &[u16] {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// Largest set we accept. Every port is a listening socket on every node, so a
+/// typo like `1-65535` must fail loudly instead of exhausting file descriptors.
+pub const MAX_TCP_PORTS: usize = 10_000;
+
+/// Parses `20000-20099`, `5432`, or a comma-separated mix of both.
+///
+/// # Errors
+/// Returns a message for malformed entries, port 0, reversed ranges, or a set
+/// larger than [`MAX_TCP_PORTS`].
+pub fn parse_port_set(raw: &str) -> Result<PortSet, String> {
+    let mut ports = Vec::new();
+    for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (lo, hi) = match part.split_once('-') {
+            Some((lo, hi)) => (parse_port(lo)?, parse_port(hi)?),
+            None => {
+                let port = parse_port(part)?;
+                (port, port)
+            }
+        };
+        if lo > hi {
+            return Err(format!("port range `{part}` is reversed"));
+        }
+        if ports.len() + usize::from(hi - lo) + 1 > MAX_TCP_PORTS {
+            return Err(format!(
+                "at most {MAX_TCP_PORTS} TCP ports may be configured"
+            ));
+        }
+        ports.extend(lo..=hi);
+    }
+    if ports.is_empty() {
+        return Err("no TCP ports given".into());
+    }
+    Ok(PortSet::new(ports))
+}
+
+fn parse_port(raw: &str) -> Result<u16, String> {
+    match raw.trim().parse::<u16>() {
+        Ok(0) => Err("port 0 cannot be published".into()),
+        Ok(port) => Ok(port),
+        Err(_) => Err(format!("`{raw}` is not a port number")),
+    }
 }
 
 impl ServerConfig {
@@ -111,6 +206,13 @@ impl ServerConfig {
         self.advertise_addr
             .clone()
             .unwrap_or_else(|| self.peer_addr.to_string())
+    }
+
+    /// Builds the URL shown to the user for a TCP tunnel.
+    #[must_use]
+    pub fn tcp_public_url(&self, port: u16) -> String {
+        let host = self.tcp_public_host.as_deref().unwrap_or(&self.base_domain);
+        format!("tcp://{host}:{port}")
     }
 
     /// Builds the URL shown to the user for a tunnel host.
@@ -160,6 +262,43 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(cfg.public_url("a.localhost"), "http://a.localhost");
+    }
+
+    #[test]
+    fn port_sets_accept_ranges_lists_and_mixes() {
+        assert_eq!(
+            parse_port_set("20000-20002").unwrap().ports(),
+            [20000, 20001, 20002]
+        );
+        assert_eq!(parse_port_set("5432").unwrap().ports(), [5432]);
+        let mixed = parse_port_set("6379, 20000-20001,5432,6379").unwrap();
+        assert_eq!(mixed.ports(), [5432, 6379, 20000, 20001]);
+        assert!(mixed.contains(6379));
+        assert!(!mixed.contains(6380));
+    }
+
+    #[test]
+    fn port_sets_reject_nonsense() {
+        assert!(parse_port_set("").is_err());
+        assert!(parse_port_set("0").is_err());
+        assert!(parse_port_set("20010-20000").is_err());
+        assert!(parse_port_set("http").is_err());
+        assert!(parse_port_set("70000").is_err());
+        assert!(
+            parse_port_set("1-65535").is_err(),
+            "a fat-fingered range must not bind every port"
+        );
+    }
+
+    #[test]
+    fn tcp_urls_use_the_public_host_when_set() {
+        let mut cfg = ServerConfig {
+            base_domain: "tunnel.com".into(),
+            ..Default::default()
+        };
+        assert_eq!(cfg.tcp_public_url(20000), "tcp://tunnel.com:20000");
+        cfg.tcp_public_host = Some("tcp.tunnel.com".into());
+        assert_eq!(cfg.tcp_public_url(20000), "tcp://tcp.tunnel.com:20000");
     }
 
     #[test]

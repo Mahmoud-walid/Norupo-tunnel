@@ -1,7 +1,7 @@
 //! `norupo` — the tunnel agent CLI.
 
 use clap::Parser;
-use norupo::agent::{self, AgentEvent, AgentOptions};
+use norupo::agent::{self, AgentEvent, AgentOptions, TunnelProtocol};
 use norupo::config::{Cli, Command};
 use norupo_proto::tunnel_control_client::TunnelControlClient;
 use norupo_proto::HealthRequest;
@@ -21,12 +21,28 @@ async fn main() -> anyhow::Result<()> {
         Command::Doctor => doctor(&cli.server).await,
         Command::Http(args) => {
             let options = AgentOptions {
+                protocol: TunnelProtocol::Http,
+                remote_port: None,
                 server: cli.server.clone(),
                 token: cli.token.clone(),
                 forward_addr: args.forward_addr()?,
                 subdomain: args.subdomain.clone(),
                 domain: args.domain.clone(),
                 rewrite_host: args.rewrite_host,
+                max_retries: args.max_retries,
+            };
+            serve(options).await
+        }
+        Command::Tcp(args) => {
+            let options = AgentOptions {
+                protocol: TunnelProtocol::Tcp,
+                remote_port: args.remote_port,
+                server: cli.server.clone(),
+                token: cli.token.clone(),
+                forward_addr: args.forward_addr()?,
+                subdomain: None,
+                domain: None,
+                rewrite_host: false,
                 max_retries: args.max_retries,
             };
             serve(options).await

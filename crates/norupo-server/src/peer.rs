@@ -109,6 +109,87 @@ impl PeerClient {
     }
 }
 
+impl PeerClient {
+    /// Opens a raw TCP hand-off to the node that owns `port`.
+    ///
+    /// This is an HTTP/1.1 `Upgrade` to `norupo-tcp` on the owner's peer
+    /// listener. Once the owner answers `101`, the returned socket is a raw
+    /// byte pipe to the tunnel, and the caller splices the public connection
+    /// into it.
+    ///
+    /// # Errors
+    /// Fails if the owner cannot be reached in time or refuses the upgrade.
+    pub async fn dial_tcp(
+        &self,
+        record: &RouteRecord,
+        port: u16,
+        remote_addr: std::net::SocketAddr,
+    ) -> std::io::Result<tokio::net::TcpStream> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut stream = tokio::time::timeout(
+            HANDOFF_CONNECT_TIMEOUT,
+            tokio::net::TcpStream::connect(&record.node_addr),
+        )
+        .await
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "peer connect timed out")
+        })??;
+        stream.set_nodelay(true)?;
+
+        let request = format!(
+            "GET {prefix}{port} HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\n\
+             Upgrade: {token}\r\n{hop}: {node}\r\n{remote_header}: {remote_addr}\r\n\r\n",
+            prefix = crate::tcp_ingress::HANDOFF_PREFIX,
+            host = record.node_addr,
+            token = crate::tcp_ingress::UPGRADE_TOKEN,
+            hop = HOP_HEADER,
+            node = self.node_id,
+            remote_header = crate::tcp_ingress::REMOTE_ADDR_HEADER,
+        );
+        stream.write_all(request.as_bytes()).await?;
+
+        // Read the response head one byte at a time. The owner starts piping
+        // the instant it has sent `101`, and for server-speaks-first protocols
+        // (SSH, SMTP, MySQL) the banner can follow in the same packet: a
+        // buffered read here would swallow it.
+        let mut head = Vec::with_capacity(128);
+        let read_head = async {
+            while !head.ends_with(b"\r\n\r\n") {
+                if head.len() > MAX_HANDOFF_HEAD {
+                    return Err(std::io::Error::other("peer response head too large"));
+                }
+                head.push(stream.read_u8().await?);
+            }
+            Ok(())
+        };
+        tokio::time::timeout(HANDOFF_CONNECT_TIMEOUT, read_head)
+            .await
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "peer did not answer the hand-off",
+                )
+            })??;
+
+        let status_line = head.split(|&b| b == b'\n').next().unwrap_or_default();
+        if !status_line.windows(5).any(|w| w == b" 101 ") {
+            let status = String::from_utf8_lossy(status_line).trim().to_string();
+            debug!(owner = %record.node_id, %status, "peer refused TCP hand-off");
+            return Err(std::io::Error::other(format!(
+                "peer refused hand-off: {status}"
+            )));
+        }
+        Ok(stream)
+    }
+}
+
+/// How long a TCP hand-off may take to connect and get its `101`.
+const HANDOFF_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Upper bound on the peer's `101` response head.
+const MAX_HANDOFF_HEAD: usize = 8 * 1024;
+
 #[cfg(test)]
 mod tests {
     use super::*;

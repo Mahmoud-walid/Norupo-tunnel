@@ -7,6 +7,7 @@
 //! | control  | agents   | gRPC `TunnelControl.Session` |
 //! | http     | internet | public traffic, routed by `Host` |
 //! | peer     | siblings | cross-node hand-off, `/__norupo/*` |
+//! | tcp      | internet | raw TCP tunnels, one listener per `--tcp-ports` port |
 //!
 //! [`start`] wires them together and hands back a [`RunningServer`] that knows
 //! the addresses it actually bound — which is what makes integration tests able
@@ -19,6 +20,7 @@ pub mod ingress;
 pub mod peer;
 pub mod session;
 pub mod state;
+pub mod tcp_ingress;
 pub mod tokens;
 
 use std::net::SocketAddr;
@@ -45,6 +47,9 @@ pub struct RunningServer {
     pub control_addr: SocketAddr,
     /// Address the internal peer listener actually bound.
     pub peer_addr: SocketAddr,
+    /// Addresses of the raw TCP tunnel ports, in port order. Empty when TCP
+    /// tunnels are disabled.
+    pub tcp_addrs: Vec<SocketAddr>,
     /// Shared state, exposed so tests and admin surfaces can inspect it.
     pub state: state::Shared,
     shutdown: watch::Sender<bool>,
@@ -102,7 +107,7 @@ fn build_auth(config: &ServerConfig) -> anyhow::Result<Arc<dyn AuthProvider>> {
     anyhow::bail!("no authentication configured: pass --tokens-file, or --allow-anonymous for local development")
 }
 
-/// Starts every listener. Returns once all three are bound.
+/// Starts every listener. Returns once all of them are bound.
 ///
 /// # Errors
 /// Fails if a listener cannot bind, Redis is unreachable, or auth is
@@ -138,7 +143,13 @@ pub async fn start_with_registry(
         .await
         .with_context(|| format!("binding gRPC control listener on {}", config.control_addr))?;
 
+    let tcp_listeners = tcp_ingress::bind(&config).await?;
+
     let http_addr = http_listener.local_addr()?;
+    let tcp_addrs = tcp_listeners
+        .iter()
+        .map(TcpListener::local_addr)
+        .collect::<std::io::Result<Vec<_>>>()?;
     let peer_addr = peer_listener.local_addr()?;
     let control_addr = control_listener.local_addr()?;
 
@@ -160,7 +171,15 @@ pub async fn start_with_registry(
 
     let peers = Arc::new(peer::PeerClient::new(node_id.clone()));
     let (shutdown, shutdown_rx) = watch::channel(false);
-    let mut tasks = Vec::with_capacity(3);
+    let mut tasks = Vec::with_capacity(4);
+
+    // Raw TCP tunnel ports.
+    tasks.push(tokio::spawn(tcp_ingress::serve(
+        Arc::clone(&state),
+        tcp_listeners,
+        Arc::clone(&peers),
+        shutdown_rx.clone(),
+    )));
 
     // Public ingress.
     tasks.push(tokio::spawn({
@@ -229,6 +248,7 @@ pub async fn start_with_registry(
         http_addr,
         control_addr,
         peer_addr,
+        tcp_addrs,
         state,
         shutdown,
         tasks,

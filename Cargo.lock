@@ -856,6 +856,7 @@ dependencies = [
  "norupo",
  "norupo-core",
  "norupo-proto",
+ "rand",
  "serde",
  "serde_json",
  "thiserror",

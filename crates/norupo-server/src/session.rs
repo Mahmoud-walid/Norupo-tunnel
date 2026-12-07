@@ -57,6 +57,12 @@ struct Stream {
     /// Set once the stream has been torn down, so late frames are dropped
     /// rather than resurrecting it.
     closed: AtomicBool,
+    /// Whether the agent's `End` finishes the whole stream (HTTP: the response
+    /// is complete) or only the agent -> edge direction (TCP: a half-close,
+    /// after which the public client may still be sending). For TCP the pipe
+    /// that owns the connection closes the stream once both directions are
+    /// done.
+    half_close: bool,
 }
 
 /// Handle returned when the ingress opens a stream: the response head future
@@ -160,7 +166,7 @@ impl Session {
         self.open_streams.load(Ordering::Relaxed)
     }
 
-    /// Opens a new multiplexed stream and tells the agent about it.
+    /// Opens a new multiplexed HTTP stream and tells the agent about it.
     ///
     /// # Errors
     /// See [`OpenError`].
@@ -168,6 +174,34 @@ impl Session {
         &self,
         tunnel_id: &str,
         head: HttpRequestHead,
+        remote_addr: String,
+    ) -> Result<StreamResponse, OpenError> {
+        self.open_stream(tunnel_id, StreamKind::Http, Some(head), remote_addr)
+            .await
+    }
+
+    /// Opens a new multiplexed raw TCP stream and tells the agent about it.
+    ///
+    /// The returned `head` receiver is never used: TCP has no response head.
+    /// The caller owns the stream's lifetime and must call
+    /// [`Session::close_stream`] once both directions are finished.
+    ///
+    /// # Errors
+    /// See [`OpenError`].
+    pub async fn open_tcp_stream(
+        &self,
+        tunnel_id: &str,
+        remote_addr: String,
+    ) -> Result<StreamResponse, OpenError> {
+        self.open_stream(tunnel_id, StreamKind::Tcp, None, remote_addr)
+            .await
+    }
+
+    async fn open_stream(
+        &self,
+        tunnel_id: &str,
+        kind: StreamKind,
+        head: Option<HttpRequestHead>,
         remote_addr: String,
     ) -> Result<StreamResponse, OpenError> {
         let limit = self.principal.limits.max_concurrent_streams;
@@ -184,6 +218,7 @@ impl Session {
             body_tx,
             send_credit: Arc::new(Semaphore::new(self.initial_window as usize)),
             closed: AtomicBool::new(false),
+            half_close: kind == StreamKind::Tcp,
         });
         self.streams.insert(stream_id, stream);
         self.open_streams.fetch_add(1, Ordering::Relaxed);
@@ -193,8 +228,8 @@ impl Session {
                 payload: Some(server_frame::Payload::Open(StreamOpen {
                     stream_id,
                     tunnel_id: tunnel_id.to_string(),
-                    kind: StreamKind::Http as i32,
-                    http: Some(head),
+                    kind: kind as i32,
+                    http: head,
                     remote_addr,
                     initial_window: self.initial_window,
                 })),
@@ -320,10 +355,16 @@ impl Session {
 
     /// Delivers a clean end-of-body.
     pub async fn on_stream_end(&self, stream_id: u64, trailers: Vec<Header>) {
+        let half_close = self
+            .streams
+            .get(&stream_id)
+            .is_some_and(|stream| stream.half_close);
         if let Some(tx) = self.stream_body_sender(stream_id) {
             let _ = tx.send(Chunk::End(trailers)).await;
         }
-        self.close_stream(stream_id);
+        if !half_close {
+            self.close_stream(stream_id);
+        }
     }
 
     /// Delivers an abortive reset from the agent.

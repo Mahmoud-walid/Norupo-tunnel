@@ -36,13 +36,14 @@ Everything below follows from that one constraint.
        └─────────────┴──────────────────────────────────────────┘
 ```
 
-Three listeners per process:
+Four kinds of listener per process:
 
 | Listener | Port (default) | Audience | Carries |
 |----------|---------------|----------|---------|
 | `control` | 7000 | agents | gRPC `TunnelControl.Session` |
 | `http` | 8080 | the internet | public traffic, routed by `Host` |
 | `peer` | 7100 | sibling nodes | cross-node hand-off, `/__norupo/*` |
+| `tcp` | `--tcp-ports` | the internet | raw TCP tunnels, routed by port |
 
 The peer listener must never be publicly reachable. It is the one surface that
 trusts its caller.
@@ -115,6 +116,33 @@ carried as `bytes`, not `string`, because a latin-1 cookie must not be able to
 crash the edge, and header values from the agent are re-validated before they
 go anywhere near a response.
 
+## Raw TCP tunnels
+
+A TCP tunnel is the HTTP path with the `Host` header replaced by the public
+port the connection arrived on. The routing key is `tcp:PORT`, claimed in the
+same table with the same atomic, owner-checked, TTL'd semantics — so the
+cluster-wide guarantees are the same ones, with no second mechanism to get
+wrong.
+
+* **Every node listens on every port in `--tcp-ports`.** An L4 load balancer
+  can then forward the whole range to the whole fleet. A connection on a port
+  nobody has claimed is closed at once.
+* **Automatic assignment needs no allocator.** `norupo tcp` without
+  `--remote-port` makes the edge shuffle its port set and try claims until one
+  succeeds. The routing table's atomic claim is the arbiter, so two nodes
+  assigning ports at the same moment cannot double-book one.
+* **Each public connection is one multiplexed stream** (`STREAM_KIND_TCP`),
+  with the same per-stream flow control as HTTP bodies.
+* **Half-close is preserved.** EOF from either side becomes `StreamEnd`, which
+  shuts down only that direction. For HTTP, the agent's `End` finishes the
+  stream; for TCP, the stream lives until both directions have ended, which is
+  what protocols that answer after the client half-closes rely on.
+* **Cross-node hand-off is an HTTP/1.1 `Upgrade`** to `norupo-tcp` on the
+  owner's peer listener (`/__norupo/tcp/PORT`), followed by a raw splice. The
+  client reads the `101` head one byte at a time: the owner starts piping
+  immediately, and for server-speaks-first protocols (SSH, SMTP, MySQL) the
+  banner can share a packet with the `101`.
+
 ## Failure handling
 
 | Failure | What the user sees | Why |
@@ -125,6 +153,8 @@ go anywhere near a response.
 | Routing table unreachable | `502 Routing unavailable` | Fail closed; routing decisions are not guessable. |
 | Owning node unreachable | `502 Edge node unreachable` | The hand-off failed; the LB can retry another node. |
 | Two nodes disagree on ownership | `508 Routing loop` | One hop only, ever. A second hop means a stale table. |
+| TCP connection to an unclaimed port | Connection closed | There is no protocol to put an error page in. |
+| TCP tunnel's local service is down | Connection closed | The agent resets the stream with `LOCAL_UNREACHABLE`. |
 
 Session teardown releases every routing claim the session held — but only if
 that session still owns it. A node coming back from a network partition must
@@ -155,9 +185,15 @@ real local HTTP service, over loopback on ephemeral ports.
   fidelity, case/port-insensitive host matching, a dead local service, reserved
   and contested subdomains, and 50 concurrent requests multiplexed over one
   session.
+* `tcp_end_to_end.rs` — raw TCP: echo round trips, 4 MiB each way against a
+  256 KiB window, half-close, a server that speaks first, a dead local
+  service, contested and out-of-range ports, automatic assignment until the
+  edge is full, 50 concurrent connections, and cleanup when either side hangs
+  up.
 * `cross_node.rs` — two edge nodes on one shared routing table: hand-off,
   bodies across the hop, either-node service, cluster-wide claim exclusivity,
-  and name release.
+  and name release — for HTTP and for TCP, including a banner that arrives in
+  the same packet as the hand-off's `101`.
 
 These are the tests that matter. The registration race that made request bodies
 hang — the agent registering a stream inside a spawned task, so `Data` frames

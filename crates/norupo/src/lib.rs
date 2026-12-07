@@ -7,5 +7,5 @@
 pub mod agent;
 pub mod config;
 
-pub use agent::{run, AgentEvent, AgentOptions};
-pub use config::{Cli, Command, HttpArgs};
+pub use agent::{run, AgentEvent, AgentOptions, TunnelProtocol};
+pub use config::{Cli, Command, HttpArgs, TcpArgs};

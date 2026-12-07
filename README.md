@@ -29,9 +29,8 @@ except you run the edge.
 * **Runs everywhere.** Linux (any distro, via static musl builds), macOS
   (Intel and Apple Silicon), Windows.
 
-> **Status:** early. The HTTP tunnel path is complete and covered by
-> end-to-end tests; raw TCP tunnels are defined in the protocol but not yet
-> implemented end to end.
+> **Status:** early. HTTP and raw TCP tunnels are complete and covered by
+> end-to-end and cross-node tests.
 
 ## Install
 
@@ -121,6 +120,24 @@ norupo http 3000 --server http://127.0.0.1:7000 --subdomain my-app
 curl -H 'Host: my-app.localhost' http://127.0.0.1:8080/
 ```
 
+### Raw TCP
+
+Anything that is not HTTP — Postgres, SSH, Redis, a game server — goes over a
+TCP tunnel. The edge publishes TCP tunnels only on ports the operator lists:
+
+```sh
+norupo-server ... --tcp-ports 20000-20099
+
+norupo tcp 5432 --server http://127.0.0.1:7000                     # edge picks a port
+norupo tcp 5432 --server http://127.0.0.1:7000 --remote-port 20042 # or ask for one
+#   tcp://localhost:20042  ->  127.0.0.1:5432
+
+psql -h 127.0.0.1 -p 20042 -U postgres
+```
+
+Half-close and server-speaks-first protocols (SSH and SMTP banners, the MySQL
+handshake) work as they would on a direct connection.
+
 `norupo doctor` checks that a configured edge is reachable and speaks a
 compatible protocol version.
 
@@ -163,10 +180,14 @@ norupo-server --redis-url redis://routing.internal:6379 \
               --node-id "$POD_NAME"
 ```
 
-Claims are atomic and TTL'd, so two agents can never win the same hostname, and
+Claims are atomic and TTL'd, so two agents can never win the same hostname or
+TCP port, and
 a node that dies frees its routes automatically. A request that lands on the
 "wrong" node is handed to the right one over the internal peer listener, which
-is why no load-balancer affinity is required.
+is why no load-balancer affinity is required. TCP tunnels work the same way:
+give every node the same `--tcp-ports`, forward that port range from the load
+balancer to all of them, and a connection that lands on the wrong node is
+spliced through to the owner.
 [docs/SCALING.md](docs/SCALING.md) covers the reasoning, the failure modes and
 the path from one node to a very large fleet.
 

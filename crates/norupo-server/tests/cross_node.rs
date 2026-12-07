@@ -13,7 +13,11 @@ use bytes::Bytes;
 use http::StatusCode;
 use norupo_core::registry::{MemoryRegistry, SharedRegistry};
 use norupo_server::{start_with_registry, RunningServer, ServerConfig};
-use support::{public_request, start_agent, start_local_app};
+use support::{
+    connect_public, public_request, start_agent, start_banner_server, start_echo_server,
+    start_local_app, start_tcp_agent, tcp_edge_config, tcp_round_trip, READY_TIMEOUT,
+};
+use tokio::io::AsyncReadExt;
 
 /// Starts an edge node on the shared routing table.
 async fn start_node(registry: SharedRegistry, node_id: &str) -> RunningServer {
@@ -165,6 +169,123 @@ async fn releasing_a_tunnel_frees_the_name_for_another_node() {
     assert_eq!(response.status, StatusCode::OK);
 
     second.stop();
+    node_a.shutdown().await;
+    node_b.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// Raw TCP across nodes
+// ---------------------------------------------------------------------------
+
+/// Two nodes with the same TCP port set, as in a real cluster.
+///
+/// Both nodes must listen on the same port numbers, which on one host means
+/// two addresses: `127.0.0.1` and `127.0.0.2`. Linux and Windows route all of
+/// `127.0.0.0/8` to loopback; macOS does not by default, so there the test
+/// reports itself skipped rather than failing for a reason unrelated to the
+/// code under test.
+async fn start_tcp_pair(
+    registry: &SharedRegistry,
+    ports_wanted: usize,
+) -> Option<(RunningServer, RunningServer)> {
+    if tokio::net::TcpListener::bind("127.0.0.2:0").await.is_err() {
+        eprintln!("skipping: 127.0.0.2 is not a usable loopback address on this host");
+        return None;
+    }
+    for _ in 0..5 {
+        let ports = support::free_ports("127.0.0.1", ports_wanted).await;
+        let mut a = tcp_edge_config("127.0.0.1", &ports);
+        a.node_id = Some("node_a".into());
+        let mut b = tcp_edge_config("127.0.0.2", &ports);
+        b.node_id = Some("node_b".into());
+        let Ok(node_a) = start_with_registry(a, Arc::clone(registry)).await else {
+            continue;
+        };
+        match start_with_registry(b, Arc::clone(registry)).await {
+            Ok(node_b) => return Some((node_a, node_b)),
+            Err(_) => node_a.shutdown().await,
+        }
+    }
+    panic!("could not bind a shared TCP port set on two loopback addresses");
+}
+
+#[tokio::test]
+async fn a_tcp_connection_landing_on_the_wrong_node_is_handed_to_the_right_one() {
+    let registry: SharedRegistry = Arc::new(MemoryRegistry::new());
+    let Some((node_a, node_b)) = start_tcp_pair(&registry, 2).await else {
+        return;
+    };
+    let app = start_echo_server().await;
+
+    // The agent's session lives on node A...
+    let agent = start_tcp_agent(&node_a, app.addr, None)
+        .await
+        .expect("tunnel");
+
+    // ...but the load balancer sends the public connection to node B.
+    let socket = connect_public(&node_b, agent.tcp_port()).await;
+    let payload: Vec<u8> = (0..512 * 1024).map(|i| (i % 253) as u8).collect();
+    let echoed = tcp_round_trip(socket, payload.clone()).await;
+    assert!(echoed == payload, "bytes corrupted across the hand-off");
+
+    agent.stop();
+    node_a.shutdown().await;
+    node_b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_server_banner_survives_a_cross_node_hand_off() {
+    // The owner starts piping the instant it has answered the hand-off, so a
+    // banner can arrive in the same packet as the `101`. The hand-off client
+    // must not swallow it while reading the response head.
+    let registry: SharedRegistry = Arc::new(MemoryRegistry::new());
+    let Some((node_a, node_b)) = start_tcp_pair(&registry, 2).await else {
+        return;
+    };
+    let app = start_banner_server(b"220 norupo smtp ready\r\n").await;
+    let agent = start_tcp_agent(&node_a, app.addr, None)
+        .await
+        .expect("tunnel");
+
+    let mut socket = connect_public(&node_b, agent.tcp_port()).await;
+    let mut banner = [0u8; 23];
+    tokio::time::timeout(READY_TIMEOUT, socket.read_exact(&mut banner))
+        .await
+        .expect("banner")
+        .unwrap();
+    assert_eq!(&banner, b"220 norupo smtp ready\r\n");
+
+    drop(socket);
+    agent.stop();
+    node_a.shutdown().await;
+    node_b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_tcp_port_claimed_on_one_node_is_refused_on_every_other() {
+    let registry: SharedRegistry = Arc::new(MemoryRegistry::new());
+    let Some((node_a, node_b)) = start_tcp_pair(&registry, 1).await else {
+        return;
+    };
+    let app = start_echo_server().await;
+    let port = node_a.tcp_addrs[0].port();
+
+    let first = start_tcp_agent(&node_a, app.addr, Some(port))
+        .await
+        .expect("first");
+    let second = start_tcp_agent(&node_b, app.addr, Some(port)).await;
+    let Err(reason) = second else {
+        panic!("node_b handed out tcp:{port}, which node_a already owns");
+    };
+    assert!(reason.contains("already claimed"), "{reason}");
+
+    // Automatic assignment on node B must also see the cluster-wide claim.
+    assert!(
+        start_tcp_agent(&node_b, app.addr, None).await.is_err(),
+        "the only port is taken cluster-wide"
+    );
+
+    first.stop();
     node_a.shutdown().await;
     node_b.shutdown().await;
 }
