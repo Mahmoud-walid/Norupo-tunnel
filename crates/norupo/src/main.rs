@@ -18,7 +18,14 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     match cli.command {
-        Command::Doctor => doctor(&cli.server).await,
+        Command::Doctor => {
+            doctor(
+                &cli.server,
+                cli.ca_cert.as_deref(),
+                cli.tls_server_name.as_deref(),
+            )
+            .await
+        }
         Command::Http(args) => {
             let options = AgentOptions {
                 protocol: TunnelProtocol::Http,
@@ -30,6 +37,8 @@ async fn main() -> anyhow::Result<()> {
                 domain: args.domain.clone(),
                 rewrite_host: args.rewrite_host,
                 max_retries: args.max_retries,
+                ca_cert: cli.ca_cert.clone(),
+                tls_server_name: cli.tls_server_name.clone(),
             };
             serve(options).await
         }
@@ -44,6 +53,8 @@ async fn main() -> anyhow::Result<()> {
                 domain: None,
                 rewrite_host: false,
                 max_retries: args.max_retries,
+                ca_cert: cli.ca_cert.clone(),
+                tls_server_name: cli.tls_server_name.clone(),
             };
             serve(options).await
         }
@@ -51,12 +62,25 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// Reports whether the configured edge is reachable and compatible.
-async fn doctor(server: &str) -> anyhow::Result<()> {
+async fn doctor(
+    server: &str,
+    ca_cert: Option<&std::path::Path>,
+    tls_server_name: Option<&str>,
+) -> anyhow::Result<()> {
     println!("checking {server} ...");
-    let mut client = TunnelControlClient::connect(server.to_string()).await?;
+    let channel = norupo::connect::connect(server, ca_cert, tls_server_name).await?;
+    let mut client = TunnelControlClient::new(channel);
     let health = client.health(HealthRequest {}).await?.into_inner();
 
     println!("  reachable      yes");
+    println!(
+        "  transport      {}",
+        if server.starts_with("https://") {
+            "TLS"
+        } else {
+            "plaintext"
+        }
+    );
     println!("  node           {}", health.node_id);
     println!("  server version {}", health.server_version);
     println!("  sessions       {}", health.active_sessions);

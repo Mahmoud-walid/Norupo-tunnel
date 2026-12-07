@@ -18,6 +18,8 @@ pub struct AppState {
     pub registry: SharedRegistry,
     pub auth: Arc<dyn AuthProvider>,
     pub sessions: Arc<SessionManager>,
+    /// Built-in TLS, when `--tls` is not `off`.
+    pub tls: Option<Arc<crate::tls::TlsManager>>,
 }
 
 impl AppState {

@@ -28,6 +28,12 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 
+# Writable state for built-in TLS (`NORUPO_TLS_DIR=/var/lib/norupo/tls`):
+# the private CA, the ACME account and issued certificates. Everything else
+# stays read-only under ProtectSystem=strict.
+StateDirectory=norupo
+StateDirectoryMode=0700
+
 # Binding 80/443 without root.
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE

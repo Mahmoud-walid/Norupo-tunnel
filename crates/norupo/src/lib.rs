@@ -6,6 +6,7 @@
 
 pub mod agent;
 pub mod config;
+pub mod connect;
 
 pub use agent::{run, AgentEvent, AgentOptions, TunnelProtocol};
 pub use config::{Cli, Command, HttpArgs, TcpArgs};

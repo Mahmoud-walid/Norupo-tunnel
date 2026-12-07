@@ -7,7 +7,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 
 /// Runtime configuration for `norupo-server`.
 #[derive(Debug, Clone, Parser)]
@@ -96,9 +96,79 @@ pub struct ServerConfig {
     #[arg(long, env = "NORUPO_TCP_PUBLIC_HOST")]
     pub tcp_public_host: Option<String>,
 
+    /// Built-in TLS for the public HTTPS listener and the control plane.
+    ///
+    /// * `off` — plain HTTP and plaintext gRPC (terminate TLS elsewhere).
+    /// * `files` — serve `--tls-cert`/`--tls-key` (a wildcard certificate
+    ///   covers every tunnel).
+    /// * `self-signed` — run a private certificate authority and issue a
+    ///   certificate per hostname on demand. Clients trust `ca.pem` from
+    ///   `--tls-dir`. Needs nothing outside this process.
+    /// * `acme` — obtain a certificate per hostname from any RFC 8555 ACME
+    ///   server (`--acme-directory`) with the HTTP-01 challenge, served by
+    ///   this edge's HTTP listener, which must be reachable on port 80.
+    #[arg(long, env = "NORUPO_TLS", value_enum, default_value_t = TlsMode::Off)]
+    pub tls: TlsMode,
+
+    /// Address of the public HTTPS listener, used when `--tls` is not `off`.
+    #[arg(long, env = "NORUPO_HTTPS_ADDR", default_value = "0.0.0.0:8443")]
+    pub https_addr: SocketAddr,
+
+    /// PEM certificate chain for `--tls files`.
+    #[arg(long, env = "NORUPO_TLS_CERT")]
+    pub tls_cert: Option<std::path::PathBuf>,
+
+    /// PEM private key for `--tls files`.
+    #[arg(long, env = "NORUPO_TLS_KEY")]
+    pub tls_key: Option<std::path::PathBuf>,
+
+    /// Directory for TLS state: the private CA (`ca.pem` is the one to hand
+    /// to clients), the ACME account and issued certificates. Without it,
+    /// that state lives in memory and is regenerated on every restart. With
+    /// `--redis-url`, certificates and the account are shared through Redis
+    /// instead, so every node can serve them.
+    #[arg(long, env = "NORUPO_TLS_DIR")]
+    pub tls_dir: Option<std::path::PathBuf>,
+
+    /// Extra hostnames this edge always holds a certificate for, beyond the
+    /// base domain and live tunnels — e.g. the name agents dial for the
+    /// control plane if it is not the base domain. Comma separated.
+    #[arg(long, env = "NORUPO_TLS_NAMES", value_delimiter = ',')]
+    pub tls_names: Vec<String>,
+
+    /// Redirect plain-HTTP public requests to HTTPS (ACME challenges are
+    /// still answered over HTTP).
+    #[arg(long, env = "NORUPO_HTTPS_REDIRECT")]
+    pub https_redirect: bool,
+
+    /// ACME directory URL, e.g. Let's Encrypt
+    /// `https://acme-v02.api.letsencrypt.org/directory`, a private step-ca,
+    /// or Pebble in tests. Required for `--tls acme`; there is deliberately
+    /// no default provider.
+    #[arg(long, env = "NORUPO_ACME_DIRECTORY")]
+    pub acme_directory: Option<String>,
+
+    /// Contact email registered with the ACME account.
+    #[arg(long, env = "NORUPO_ACME_EMAIL")]
+    pub acme_email: Option<String>,
+
+    /// Extra root certificate (PEM) to trust when talking to the ACME server
+    /// itself — for a private CA such as step-ca, or Pebble.
+    #[arg(long, env = "NORUPO_ACME_CA_ROOT")]
+    pub acme_ca_root: Option<std::path::PathBuf>,
+
     /// Log filter, e.g. `info` or `norupo_server=debug,tower=warn`.
     #[arg(long, env = "NORUPO_LOG", default_value = "info")]
     pub log: String,
+}
+
+/// How the edge terminates TLS. See `--tls`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TlsMode {
+    Off,
+    Files,
+    SelfSigned,
+    Acme,
 }
 
 /// A set of TCP ports, kept sorted and de-duplicated.
@@ -299,6 +369,20 @@ mod tests {
         assert_eq!(cfg.tcp_public_url(20000), "tcp://tunnel.com:20000");
         cfg.tcp_public_host = Some("tcp.tunnel.com".into());
         assert_eq!(cfg.tcp_public_url(20000), "tcp://tcp.tunnel.com:20000");
+    }
+
+    #[test]
+    fn tls_flags_parse() {
+        let cfg = ServerConfig::parse_from([
+            "norupo-server",
+            "--tls",
+            "self-signed",
+            "--tls-names",
+            "edge.example.com,ctl.example.com",
+        ]);
+        assert_eq!(cfg.tls, TlsMode::SelfSigned);
+        assert_eq!(cfg.tls_names, ["edge.example.com", "ctl.example.com"]);
+        assert_eq!(ServerConfig::default().tls, TlsMode::Off);
     }
 
     #[test]

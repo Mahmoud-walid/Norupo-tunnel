@@ -8,7 +8,8 @@ use clap::{Parser, Subcommand};
 #[derive(Debug, Parser)]
 #[command(name = "norupo", version, about, long_about = None)]
 pub struct Cli {
-    /// gRPC endpoint of the edge, e.g. `http://edge.tunnel.com:7000`.
+    /// gRPC endpoint of the edge, e.g. `https://edge.tunnel.com:7000`
+    /// (`http://` for an edge without TLS).
     #[arg(
         long,
         short = 's',
@@ -27,6 +28,16 @@ pub struct Cli {
         global = true
     )]
     pub token: String,
+
+    /// Extra CA certificate (PEM) to trust for an `https://` edge — the
+    /// edge's `ca.pem` when it runs `--tls self-signed`.
+    #[arg(long, env = "NORUPO_CA_CERT", global = true)]
+    pub ca_cert: Option<std::path::PathBuf>,
+
+    /// Verify the edge's certificate against this name instead of the host
+    /// in `--server`, e.g. when dialling an IP address.
+    #[arg(long, env = "NORUPO_TLS_SERVER_NAME", global = true)]
+    pub tls_server_name: Option<String>,
 
     /// Log filter, e.g. `info` or `norupo=debug`.
     #[arg(long, env = "NORUPO_LOG", default_value = "info", global = true)]

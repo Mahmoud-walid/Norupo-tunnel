@@ -26,6 +26,7 @@ serde = { workspace = true }
 thiserror.workspace = true
 tracing.workspace = true
 redis = { workspace = true, optional = true }
+tokio = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

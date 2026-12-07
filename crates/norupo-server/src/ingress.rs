@@ -53,13 +53,20 @@ pub enum Role {
     Peer,
 }
 
+/// Path prefix of ACME HTTP-01 challenge requests.
+const ACME_CHALLENGE_PREFIX: &str = "/.well-known/acme-challenge/";
+
 /// Serves HTTP on `listener` until `shutdown` resolves.
+///
+/// With `tls`, every connection is a TLS handshake first (the certificate is
+/// chosen by SNI), then HTTP/1.1 or HTTP/2 by ALPN.
 pub async fn serve(
     state: Shared,
     listener: TcpListener,
     role: Role,
     peers: Arc<PeerClient>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
+    tls: Option<Arc<crate::tls::TlsManager>>,
 ) -> std::io::Result<()> {
     let builder = ConnBuilder::new(TokioExecutor::new());
 
@@ -85,20 +92,39 @@ pub async fn serve(
         let state = Arc::clone(&state);
         let peers = Arc::clone(&peers);
         let builder = builder.clone();
+        let tls = tls.clone();
 
         tokio::spawn(async move {
+            let secure = tls.is_some();
             let service = service_fn(move |req: Request<Incoming>| {
                 let state = Arc::clone(&state);
                 let peers = Arc::clone(&peers);
-                async move { Ok::<_, Infallible>(handle(state, peers, role, req, remote_addr).await) }
+                async move {
+                    Ok::<_, Infallible>(handle(state, peers, role, secure, req, remote_addr).await)
+                }
             });
 
             // `with_upgrades` is what lets the peer listener turn a request
             // into a raw TCP hand-off.
-            if let Err(e) = builder
-                .serve_connection_with_upgrades(TokioIo::new(stream), service)
-                .await
-            {
+            let result = match tls {
+                Some(tls) => match tls.accept(stream, crate::tls::Alpn::Http).await {
+                    Ok(stream) => {
+                        builder
+                            .serve_connection_with_upgrades(TokioIo::new(stream), service)
+                            .await
+                    }
+                    Err(e) => {
+                        debug!(%remote_addr, error = %e, "TLS handshake failed");
+                        return;
+                    }
+                },
+                None => {
+                    builder
+                        .serve_connection_with_upgrades(TokioIo::new(stream), service)
+                        .await
+                }
+            };
+            if let Err(e) = result {
                 debug!(error = %e, "connection ended");
             }
         });
@@ -110,9 +136,36 @@ pub async fn handle(
     state: Shared,
     peers: Arc<PeerClient>,
     role: Role,
+    secure: bool,
     req: Request<Incoming>,
     remote_addr: SocketAddr,
 ) -> Response<ResponseBody> {
+    // ACME HTTP-01 validation. Checked before routing: the CA asks for this
+    // path on the very hostname a tunnel serves, and the answer is ours, not
+    // the user's app's. Any node can answer, since responses are shared.
+    if let Some(tls) = state.tls.as_ref().filter(|t| t.is_acme()) {
+        if let Some(token) = req.uri().path().strip_prefix(ACME_CHALLENGE_PREFIX) {
+            return match tls.acme_challenge(token).await {
+                Some(response) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header(http::header::CONTENT_TYPE, "application/octet-stream")
+                    .body(full_body(response))
+                    .expect("static response"),
+                None => error_page(
+                    StatusCode::NOT_FOUND,
+                    "Not found",
+                    "Unknown ACME challenge.",
+                ),
+            };
+        }
+    }
+
+    if role == Role::Public && !secure && state.config.https_redirect && state.tls.is_some() {
+        if let Some(response) = https_redirect(&req) {
+            return response;
+        }
+    }
+
     if role == Role::Peer
         && req
             .uri()
@@ -189,6 +242,26 @@ pub async fn handle(
     }
 
     peers.forward(&record, req).await
+}
+
+/// A `308` to the same URL over HTTPS. `None` if the request has no usable
+/// host, in which case it is served normally (and will 400 there).
+fn https_redirect<B>(req: &Request<B>) -> Option<Response<ResponseBody>> {
+    let host = request_host(req)?;
+    let host = routing::normalize_host(&host).ok()?;
+    let path = req
+        .uri()
+        .path_and_query()
+        .map_or("/", http::uri::PathAndQuery::as_str);
+    let location = http::HeaderValue::from_str(&format!("https://{host}{path}")).ok()?;
+    Some(
+        Response::builder()
+            // 308, not 301: a redirected POST must stay a POST.
+            .status(StatusCode::PERMANENT_REDIRECT)
+            .header(http::header::LOCATION, location)
+            .body(full_body(""))
+            .expect("static response"),
+    )
 }
 
 /// 404 page for a host nobody has claimed.

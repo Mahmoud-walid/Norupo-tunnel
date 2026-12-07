@@ -20,12 +20,16 @@ except you run the edge.
 * **One HTTP/2 stream per agent, not per request.** Every public request is a
   logical stream multiplexed onto a single long-lived gRPC connection, so an
   edge node's stream table scales with the number of *agents*, not with traffic.
+* **HTTP and raw TCP.** Web apps by hostname; databases, SSH and anything
+  else by port.
 * **The agent dials out.** Nothing has to reach your machine, so it works from
   behind NAT, corporate proxies and hotel wifi.
 * **Horizontally scalable.** Edge nodes are stateless apart from a shared
   routing table; any node can serve any request. See [docs/SCALING.md](docs/SCALING.md).
 * **Per-stream flow control.** A slow local service applies backpressure to the
   public upload instead of consuming edge memory.
+* **TLS built in.** HTTPS and an encrypted control plane, with certificates
+  from any ACME CA, a private CA the edge runs itself, or your own files.
 * **Runs everywhere.** Linux (any distro, via static musl builds), macOS
   (Intel and Apple Silicon), Windows.
 
@@ -103,7 +107,8 @@ Run an edge and an agent on one machine to see the whole path work:
 # 1. Something to tunnel to.
 python3 -m http.server 3000
 
-# 2. An edge server. `--allow-anonymous` is development only.
+# 2. An edge server. `--allow-anonymous` is development only, and so is
+#    running without --tls: see "Running a real edge".
 norupo-server \
   --base-domain localhost \
   --public-scheme http \
@@ -143,9 +148,16 @@ compatible protocol version.
 
 ## Running a real edge
 
-1. **DNS.** Point a wildcard record at the edge: `*.tunnel.example.com`.
-2. **TLS.** Terminate in front of the edge (a load balancer, or Caddy/nginx),
-   and set `--public-scheme https`.
+1. **DNS.** Point a wildcard record at the edge: `*.tunnel.example.com`, plus
+   the bare `tunnel.example.com` that agents dial.
+2. **TLS.** Built in — pick one (details below):
+
+   ```sh
+   --tls acme --acme-directory https://acme-v02.api.letsencrypt.org/directory  # public CA
+   --tls self-signed --tls-dir /var/lib/norupo/tls                              # private CA, no outside dependency
+   --tls files --tls-cert fullchain.pem --tls-key privkey.pem                   # bring your own
+   ```
+
 3. **Credentials.** Write `/etc/norupo/tokens.json`:
 
    ```json
@@ -168,6 +180,33 @@ compatible protocol version.
 
 Every flag has a matching environment variable — see `norupo-server --help`,
 or `packaging/systemd/server.env`.
+
+### TLS
+
+With `--tls` set, the edge terminates TLS itself, on both the public HTTPS
+listener (`--https-addr`, default `:8443`; publish it as 443) and the control
+plane that agents dial (`norupo --server https://tunnel.example.com:7000`).
+There is no reverse proxy to run and no third-party service involved.
+
+| `--tls` | Certificates come from | Clients trust | Needs |
+|---------|-----------------------|---------------|-------|
+| `acme` | any RFC 8555 CA you name: Let's Encrypt, ZeroSSL, your own step-ca | the CA (public CAs: already trusted) | port 80 reachable by the CA |
+| `self-signed` | a private CA the edge creates on first start | `ca.pem` from `--tls-dir` | nothing |
+| `files` | your PEM files | whoever issued them | nothing |
+
+In `acme` and `self-signed` modes every hostname gets its own certificate the
+first time it is needed — usually before the first visitor, because
+registering a tunnel starts issuance in the background. The edge only issues
+for its base domain, `--tls-names`, and hostnames a live tunnel has claimed,
+so random SNI from scanners cannot spend your CA's rate limits. Certificates
+renew automatically at two thirds of their lifetime.
+
+Wildcard certificates need the ACME DNS-01 challenge, which needs your DNS
+provider's API; per-host HTTP-01 needs nothing but this edge, which is why it
+is the default. If you already have a wildcard certificate, use `files`.
+
+Agents and `norupo doctor` take `--ca-cert ca.pem` for a private CA, and
+`--tls-server-name` when they dial an IP address or an internal name.
 
 ## Scaling out
 

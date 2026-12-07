@@ -176,6 +176,8 @@ pub async fn start_agent(
             domain: None,
             rewrite_host: false,
             max_retries: 3,
+            ca_cert: None,
+            tls_server_name: None,
         },
     )
     .await
@@ -199,6 +201,8 @@ pub async fn start_tcp_agent(
             domain: None,
             rewrite_host: false,
             max_retries: 3,
+            ca_cert: None,
+            tls_server_name: None,
         },
     )
     .await
@@ -423,4 +427,82 @@ pub async fn public_request(
         headers: parts.headers,
         body,
     }
+}
+
+// ---------------------------------------------------------------------------
+// TLS fixtures
+// ---------------------------------------------------------------------------
+
+/// A response collected over HTTPS.
+pub struct HttpsResponse {
+    pub status: StatusCode,
+    pub headers: http::HeaderMap,
+    pub body: Bytes,
+}
+
+/// Opens a verified TLS connection to `addr`, sending `sni`, trusting only
+/// `root_pem`. Fails exactly when a real client would.
+pub async fn tls_connect(
+    addr: SocketAddr,
+    sni: &str,
+    root_pem: &[u8],
+    alpn: &[&[u8]],
+) -> std::io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, ServerName};
+
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(root_pem) {
+        roots
+            .add(cert.map_err(std::io::Error::other)?)
+            .map_err(std::io::Error::other)?;
+    }
+    let mut config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        norupo_server::tls::crypto_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(std::io::Error::other)?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+
+    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+    let tcp = TcpStream::connect(addr).await?;
+    let name = ServerName::try_from(sni.to_string()).map_err(std::io::Error::other)?;
+    connector.connect(name, tcp).await
+}
+
+/// `GET path` over HTTPS/1.1 to `addr`, as a browser would after resolving
+/// `host` to the edge.
+pub async fn https_get(
+    addr: SocketAddr,
+    host: &str,
+    root_pem: &[u8],
+    path: &str,
+) -> std::io::Result<HttpsResponse> {
+    let tls = tls_connect(addr, host, root_pem, &[b"http/1.1"]).await?;
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .map_err(std::io::Error::other)?;
+    tokio::spawn(conn);
+    let request = Request::builder()
+        .uri(path)
+        .header("host", host)
+        .body(Full::new(Bytes::new()))
+        .expect("valid request");
+    let response = sender
+        .send_request(request)
+        .await
+        .map_err(std::io::Error::other)?;
+    let (parts, body) = response.into_parts();
+    let body = body
+        .collect()
+        .await
+        .map(|c| c.to_bytes())
+        .map_err(std::io::Error::other)?;
+    Ok(HttpsResponse {
+        status: parts.status,
+        headers: parts.headers,
+        body,
+    })
 }

@@ -162,6 +162,21 @@ not delete a claim that a newer session has since taken over.
 
 ## Security posture
 
+* With `--tls`, the edge terminates TLS itself (rustls) on the public HTTPS
+  listener and on the control plane, so agent tokens never cross the network
+  in the clear. Certificates are chosen per handshake from SNI. In the
+  on-demand modes (`acme`, `self-signed`), a certificate is only produced for
+  the base domain, `--tls-names` and hostnames a live tunnel has claimed;
+  anything else fails the handshake, so hostile SNI cannot mint certificates
+  or exhaust a CA's rate limits.
+* ACME uses HTTP-01, answered by the edge's own HTTP listener from a store
+  every node shares (Redis in a cluster), so validation works whichever node
+  the CA's request lands on. One node orders a given certificate at a time,
+  arbitrated by a lock in the same store; the others wait for its result.
+* TLS state on disk (`--tls-dir`: the private CA's key, the ACME account key,
+  issued keys) is written `0600` in a `0700` directory, atomically. In a
+  cluster it lives in Redis instead — which therefore holds private keys and
+  must be treated as a secret store.
 * The agent authenticates with a bearer token; `AuthProvider` is a trait, so a
   static file (self-hosting) and a control-plane database (SaaS) are a config
   change apart.

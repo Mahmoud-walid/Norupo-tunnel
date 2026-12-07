@@ -76,6 +76,11 @@ pub struct AgentOptions {
     pub remote_port: Option<u16>,
     /// Reconnect attempts before giving up. 0 == forever.
     pub max_retries: u32,
+    /// Extra CA certificate (PEM) to trust for an `https://` edge.
+    pub ca_cert: Option<std::path::PathBuf>,
+    /// Name to verify the edge's certificate against, when it differs from
+    /// the host in `server`.
+    pub tls_server_name: Option<String>,
 }
 
 /// Lifecycle events, so callers (the CLI, and tests) can react without parsing
@@ -223,11 +228,18 @@ async fn run_session(
     events: &mpsc::Sender<AgentEvent>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), SessionError> {
-    let mut client = TunnelControlClient::connect(options.server.clone())
-        .await
-        .map_err(|e| {
-            SessionError::Transient(anyhow::anyhow!("connect to {}: {e}", options.server))
-        })?;
+    // A bad URL or an unreadable CA file will not fix itself; an edge that is
+    // down might.
+    let endpoint = crate::connect::endpoint(
+        &options.server,
+        options.ca_cert.as_deref(),
+        options.tls_server_name.as_deref(),
+    )
+    .map_err(SessionError::Fatal)?;
+    let channel = endpoint.connect().await.map_err(|e| {
+        SessionError::Transient(anyhow::anyhow!("connect to {}: {e:#}", options.server))
+    })?;
+    let mut client = TunnelControlClient::new(channel);
 
     let (outbound_tx, outbound_rx) = mpsc::channel::<ClientFrame>(OUTBOUND_QUEUE);
 
@@ -790,6 +802,8 @@ mod tests {
         AgentOptions {
             protocol: TunnelProtocol::Http,
             remote_port: None,
+            ca_cert: None,
+            tls_server_name: None,
             server: "http://127.0.0.1:7000".into(),
             token: "tok".into(),
             forward_addr: "127.0.0.1:3000".into(),

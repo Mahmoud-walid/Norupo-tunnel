@@ -18,6 +18,18 @@ While Norupo is pre-1.0, a breaking change may ship in a minor release.
   connection that lands on the wrong node to the owner over the peer listener.
   Half-close and server-speaks-first protocols are preserved. No wire protocol
   change: `TcpTunnelSpec` and `STREAM_KIND_TCP` were already defined.
+- Built-in TLS (`--tls`), for the public HTTPS listener and the gRPC control
+  plane, with no reverse proxy and no outside service required:
+  - `acme`: certificates from any RFC 8555 CA via HTTP-01 (no default CA;
+    `--acme-directory` names it). Tested end to end against Pebble in CI.
+  - `self-signed`: a private CA the edge creates once and persists; clients
+    trust its `ca.pem`.
+  - `files`: an operator-supplied certificate, wildcard included.
+  Per-host certificates are issued on demand, only for the base domain,
+  `--tls-names` and live tunnels, coordinated across nodes through Redis, and
+  renewed automatically. `--https-redirect` sends plain HTTP to HTTPS.
+- Agent: `https://` edges, `--ca-cert` to trust a private CA, and
+  `--tls-server-name` to verify a name other than the one dialled.
 
 - A signed pacman repository, published to the `repo-x86_64` and
   `repo-aarch64` release tags on every tagged release. Adding one block to

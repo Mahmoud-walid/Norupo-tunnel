@@ -366,6 +366,11 @@ async fn register_tunnel(state: &Shared, session: &Arc<Session>, open: OpenTunne
             .await
         {
             Ok(Claim::Acquired) => {
+                // Start obtaining the hostname's certificate now, so it is
+                // ready before the first visitor's handshake asks for it.
+                if let (Some(tls), RoutingKey::Host(host)) = (&state.tls, &routing_key) {
+                    tls.prefetch(host.clone());
+                }
                 session.insert_tunnel(Tunnel {
                     tunnel_id: tunnel_id.clone(),
                     routing_key: record.routing_key.clone(),
